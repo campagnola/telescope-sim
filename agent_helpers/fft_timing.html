@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// Time per 2D FFT for every FFT size from 512 to 2048 (median of 5 runs of 10), to see whether
+// the cost is monotonic in size.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT, fftRadices, fftSizes } from '../js/gl/fft.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const fft = new FFT(ctx);
+const gl = ctx.gl;
+const sync = t => { ctx.bindTarget(t); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)); };
+const out = [];
+for (const n of fftSizes(512, 2048)) {
+  const src = ctx.target(n, n, { data: new Float32Array(n * n * 4).fill(0.5) }), dst = ctx.target(n, n);
+  fft.transform(src.tex, dst, n); sync(dst);
+  const runs = [];
+  for (let r = 0; r < 5; r++) {
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) fft.transform(src.tex, dst, n);
+    sync(dst);
+    runs.push((performance.now() - t0) / 10);
+  }
+  runs.sort((a, b) => a - b);
+  out.push(`n=${String(n).padEnd(5)} radices ${fftRadices(n).join('').padEnd(8)} ${runs[2].toFixed(2)} ms  (${(runs[2] / (n * n) * 1e6).toFixed(2)} ns/px)`);
+  ctx.deleteTarget(src); ctx.deleteTarget(dst);
+}
+window.RESULT = out.join('\n');
+</script></body></html>

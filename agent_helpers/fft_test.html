@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// GPU mixed-radix FFT: random 2D coefficients against direct DFT sums, forward/inverse round
+// trip, and timing of radix-4 passes against radix-2 only.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT, fftRadices } from '../js/gl/fft.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const fft = new FFT(ctx);
+const gl = ctx.gl;
+const out = [];
+const sync = t => { ctx.bindTarget(t); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)); };
+
+// Same pass loop as FFT.transform, with the radix list given (for timing radix-2 only).
+function transformWith(radices, src, dst, n) {
+  const scratch = fft.scratchFor(n);
+  let input = src, pass = 0;
+  for (const horizontal of [1, 0]) {
+    let sub = 1;
+    for (const radix of radices) {
+      sub *= radix;
+      const o = pass % 2 === 0 ? scratch : dst;
+      ctx.run(fft.pass, o, { u_src: input, u_n: n, u_radix: radix, u_sub: sub, u_horizontal: horizontal, u_sign: -1, u_scale: 1 });
+      input = o.tex; pass++;
+    }
+  }
+}
+
+function timeMs(fn, t, reps = 10) {
+  fn(); sync(t);
+  const t0 = performance.now();
+  for (let i = 0; i < reps; i++) fn();
+  sync(t);
+  return (performance.now() - t0) / reps;
+}
+
+for (const n of [96, 192, 256, 288, 384, 576, 768, 1024, 1152, 1536, 2048]) {
+  const data = new Float32Array(n * n * 4);
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
+  for (let i = 0; i < data.length; i++) data[i] = rnd();
+  const src = ctx.target(n, n, { data });
+  const dst = ctx.target(n, n);
+  fft.transform(src.tex, dst, n);
+  const F = ctx.readFloat(dst);
+  const pow2 = Number.isInteger(Math.log2(n));
+  let F2 = null;
+  if (pow2) { transformWith(Array(Math.log2(n)).fill(2), src.tex, dst, n); F2 = ctx.readFloat(dst); }
+  // Direct DFT at 12 random frequencies, both packed signals.
+  let maxErr = 0, maxErr2 = 0, scale = 0;
+  for (let t = 0; t < 12; t++) {
+    const kx = Math.floor(Math.abs(rnd()) * 2 * n) % n, ky = Math.floor(Math.abs(rnd()) * 2 * n) % n;
+    const acc = [0, 0, 0, 0];
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const a = -2 * Math.PI * ((kx * x + ky * y) % n) / n, c = Math.cos(a), s = Math.sin(a);
+      const i = 4 * (y * n + x);
+      acc[0] += data[i] * c - data[i + 1] * s; acc[1] += data[i] * s + data[i + 1] * c;
+      acc[2] += data[i + 2] * c - data[i + 3] * s; acc[3] += data[i + 2] * s + data[i + 3] * c;
+    }
+    const j = 4 * (ky * n + kx);
+    for (let c = 0; c < 4; c++) maxErr = Math.max(maxErr, Math.abs(acc[c] - F[j + c]));
+    if (F2) for (let c = 0; c < 4; c++) maxErr2 = Math.max(maxErr2, Math.abs(acc[c] - F2[j + c]));
+    scale = Math.max(scale, Math.hypot(acc[0], acc[1]));
+  }
+  // Round trip.
+  fft.transform(src.tex, dst, n);
+  fft.transform(dst.tex, dst, n, true);
+  const R = ctx.readFloat(dst);
+  let rt = 0;
+  for (let i = 0; i < data.length; i++) rt = Math.max(rt, Math.abs(R[i] - data[i]));
+  const ms = timeMs(() => fft.transform(src.tex, dst, n), dst);
+  let ms2 = '-';
+  if (pow2) ms2 = timeMs(() => transformWith(Array(Math.log2(n)).fill(2), src.tex, dst, n), dst).toFixed(2);
+  out.push(`n=${String(n).padEnd(5)} radices ${fftRadices(n).join('')}  DFT max err ${maxErr.toExponential(1)} (radix-2 ${pow2 ? maxErr2.toExponential(1) : '-'}) (|F|~${scale.toFixed(0)})  round trip ${rt.toExponential(1)}  ${ms.toFixed(2)} ms (radix-2 only ${ms2} ms)`);
+  ctx.deleteTarget(src); ctx.deleteTarget(dst);
+}
+window.RESULT = out.join('\n');
+</script></body></html>

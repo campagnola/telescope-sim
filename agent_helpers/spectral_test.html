@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// Compares PSF tiles computed with the full (8) and sparse (4) wavelength sets, per RGB channel,
+// at several display-pixel scales and focus positions.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { wavefront, maxSlope, bestFocusSA, spectralWeights, WAVELENGTHS } from '../js/optics.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
+const base = { scope: { D: 150, F: 600, mirror: 'sphere', K: 0, secondary: 42, vanes: 4, vaneWidth: 1, comaCorrector: false,
+  errors: { astig: 0, astigAngle: 0, pinch: 0, pinchAngle: 0, zone: 0, zoneR: 0.7, edge: 0 } },
+  eyepiece: { f: 10, afov: 52, astT: 0, astS: 0 }, focus: 0 };
+const pupil = { outer: 1, inner: 42 / 150, vanes: 4, vaneHW: 0.5 / 75, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+
+function tile(set, wf, p) {
+  const lambdas = WAVELENGTHS[set];
+  const { weights } = spectralWeights(lambdas);
+  const plan = planPSF({ D: 150, pixelRad: p, lambdas, weights, slopeNm: maxSlope(wf, 1, pupil.inner), pupil });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, pupil, wf, dest);
+  const px = ctx.readFloat(dest);
+  ctx.deleteTarget(dest);
+  return { px, T: plan.T, sampled: plan.sampled };
+}
+
+// Value of channel c at offset (x, y) from a tile's centre texel.
+const at = (t, x, y, c) => t.px[4 * ((t.T / 2 + y) * t.T + t.T / 2 + x) + c];
+const out = [];
+for (const pixelDiff of [2, 4, 6, 8, 11.5, 28]) {
+  const p = pixelDiff * 430e-9 / 0.15;
+  for (const dz of [0, 0.3, 1, 3]) {
+    const st = structuredClone(base);
+    st.focus = bestFocusSA(st.scope) + dz;
+    const wf = wavefront(st, [0, 0], [0, 0]);
+    const a = tile('full', wf, p);
+    const b = tile('sparse', wf, p);
+    const h = Math.min(a.T, b.T) / 2;
+    const worst = [0, 1, 2].map(c => {
+      let peak = 0, diff = 0;
+      for (let y = -h; y < h; y++) for (let x = -h; x < h; x++) {
+        peak = Math.max(peak, at(a, x, y, c));
+        diff = Math.max(diff, Math.abs(at(a, x, y, c) - at(b, x, y, c)));
+      }
+      return diff / peak;
+    });
+    out.push(`pixel=${String(pixelDiff).padEnd(4)} λ/D  dz=${String(dz).padEnd(3)} mm  T=${a.T}/${b.T} sampled ${a.sampled}/${b.sampled}  max diff/peak R ${worst[0].toFixed(3)} G ${worst[1].toFixed(3)} B ${worst[2].toFixed(3)}`);
+  }
+}
+window.RESULT = out.join('\n');
+</script></body></html>

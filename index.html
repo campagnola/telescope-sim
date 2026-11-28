@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reflector Telescope Simulator</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="panel"></aside>
+  <main id="stage">
+    <div id="toolbar">
+      <div class="seg" id="slotSwitch">
+        <button data-slot="A">Telescope A</button><button data-slot="B">Telescope B</button>
+      </div>
+      <div class="seg" id="toolSwitch">
+        <button data-tool="eyepiece">Eyepiece</button><button data-tool="cheshire">Cheshire / sight tube</button><button data-tool="laser">Laser</button>
+      </div>
+      <span class="hint" id="hint"></span>
+    </div>
+    <div id="views">
+      <canvas id="view"></canvas>
+      <canvas id="tool" hidden></canvas>
+      <canvas id="laser" hidden></canvas>
+      <div id="readouts"></div>
+      <div id="busy"><span class="spin"></span><span class="label">Computing</span><span class="bar"><span></span></span></div>
+      <div id="fps"></div>
+      <div id="error" hidden></div>
+    </div>
+  </main>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

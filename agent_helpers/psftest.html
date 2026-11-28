@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html><body style="background:#222;color:#ccc;font:12px monospace">
+<canvas id="gl" width="16" height="16" style="display:none"></canvas>
+<div id="out"></div>
+<script type="module">
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { wavefront, maxSlope, bestFocusSA, spectralWeights, WAVELENGTHS } from '../js/optics.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const fft = new FFT(ctx);
+const eng = new PSFEngine(ctx, fft);
+const R = {};
+const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
+
+// 1) Perfect unobstructed aperture, mono 550 nm, pixel = lambda/(4D) -> first zero at 4.88 px.
+{
+  const D = 150, lam = 550, p = lam * 1e-9 / (4 * D * 1e-3);
+  const pupil = { outer: 1, inner: 0, vanes: 0, vaneHW: 0, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+  const wf = { w020: 0, w040: 0, coma: [0, 0], astig: [0, 0], tref: [0, 0], zone: [0, 0.7, 0.08], edge: [0, 0.85], tilt: [0, 0] };
+  const plan = planPSF({ D, pixelRad: p, lambdas: [lam], weights: [[1, 1, 1]], slopeNm: 0, pupil });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, pupil, wf, dest);
+  const px = ctx.readFloat(dest);
+  let sum = 0, peak = 0; const T = plan.T, c = T / 2;
+  for (let i = 0; i < T * T; i++) { sum += px[4 * i]; peak = Math.max(peak, px[4 * i]); }
+  const prof = []; for (let x = 0; x < 9; x++) prof.push(+px[4 * (c * T + c + x)].toExponential(2));
+  R.airy = { K: plan.K, s: plan.s, T, sum, peak, expectedPeak: Math.PI / 4 / 16, centerIsPeak: px[4 * (c * T + c)] === peak, prof };
+}
+// 2) Same with coarse pixels (s > 1): energy and peak per pixel.
+{
+  const D = 150, lam = 550, p = 3 * lam * 1e-9 / (D * 1e-3);
+  const pupil = { outer: 1, inner: 0.233, vanes: 4, vaneHW: 0.5 / 75, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+  const wf = { w020: 0, w040: 0, coma: [0, 0], astig: [0, 0], tref: [0, 0], zone: [0, 0.7, 0.08], edge: [0, 0.85], tilt: [0, 0] };
+  const plan = planPSF({ D, pixelRad: p, lambdas: [lam], weights: [[1, 1, 1]], slopeNm: 0, pupil });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, pupil, wf, dest);
+  const px = ctx.readFloat(dest);
+  let sum = 0, peak = 0; const T = plan.T, c = T / 2;
+  for (let i = 0; i < T * T; i++) { sum += px[4 * i]; peak = Math.max(peak, px[4 * i]); }
+  R.coarse = { K: plan.K, s: plan.s, T, sum, peak, center: px[4 * (c * T + c)], right: px[4 * (c * T + c + 1)], left: px[4 * (c * T + c - 1)] };
+}
+
+// 3) Visual: 150/600 sphere vs parabola, inside / best / outside focus, polychromatic.
+function render(state, label) {
+  const D = state.scope.D, p = 0.25e-6 * 2; // 0.5 urad/px ~ 0.1"
+  const pupil = { outer: 1, inner: state.scope.secondary / D, vanes: 4, vaneHW: 0.5 / (D / 2), vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+  const wf = wavefront(state, [0, 0], [0, 0]);
+  const { weights } = spectralWeights(WAVELENGTHS.full);
+  const plan = planPSF({ D, pixelRad: 2.5e-6, lambdas: WAVELENGTHS.full, weights, slopeNm: maxSlope(wf, 1, pupil.inner), pupil, Tmax: 256 });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, pupil, wf, dest);
+  const px = ctx.readFloat(dest);
+  let peak = 0; for (let i = 0; i < px.length; i += 4) peak = Math.max(peak, px[i + 1]);
+  const cv = document.createElement('canvas'); cv.width = cv.height = plan.T;
+  const g2 = cv.getContext('2d'); const im = g2.createImageData(plan.T, plan.T);
+  for (let i = 0; i < plan.T * plan.T; i++) for (let k = 0; k < 3; k++) im.data[4 * i + k] = 255 * Math.pow(Math.min(1, px[4 * i + k] / peak), 1 / 2.2);
+  for (let i = 0; i < plan.T * plan.T; i++) im.data[4 * i + 3] = 255;
+  g2.putImageData(im, 0, 0);
+  const d = document.createElement('div'); d.style.display = 'inline-block'; d.style.margin = '4px';
+  d.innerHTML = `<div>${label} K=${plan.K} s=${plan.s} ok=${plan.sampled}</div>`; d.appendChild(cv);
+  document.getElementById('out').appendChild(d);
+}
+const base = { scope: { D: 150, F: 600, mirror: 'sphere', K: 0, secondary: 35, vanes: 4, vaneWidth: 1, comaCorrector: false,
+  errors: { astig: 0, astigAngle: 0, pinch: 0, pinchAngle: 0, zone: 0, zoneR: 0.7, edge: 0 } },
+  eyepiece: { f: 10, afov: 52, astT: 0, astS: 0 }, focus: 0 };
+for (const mirror of ['sphere', 'parabola']) {
+  for (const [lab, dz] of [['inside -1.2mm', -1.2], ['best', null], ['outside +1.2mm', 1.2]]) {
+    const st = structuredClone(base); st.scope.mirror = mirror;
+    const bf = bestFocusSA(st.scope);
+    st.focus = dz === null ? bf : bf + dz;
+    render(st, `${mirror} ${lab}`);
+  }
+  document.getElementById('out').appendChild(document.createElement('br'));
+}
+window.RESULT = R;
+</script></body></html>

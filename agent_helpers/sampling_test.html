@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// Compares a PSF tile binned from s = ceil(Dp/lambda) fine samples per display pixel against
+// a Nyquist-sampled reference (s = ceil(2Dp/lambda)), for in-focus and aberrated wavefronts.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { wavefront, maxSlope, bestFocusSA, spectralWeights, WAVELENGTHS } from '../js/optics.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
+const lambdas = WAVELENGTHS.full, lmin = Math.min(...lambdas);
+const { weights } = spectralWeights(lambdas);
+
+function tile(plan, pupil, wf) {
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, pupil, wf, dest);
+  const px = ctx.readFloat(dest);
+  ctx.deleteTarget(dest);
+  return px;
+}
+
+function withBin(ref, s, D, p, pupil) {
+  let K = 128;
+  while (K / s < ref.K / ref.s) K *= 2; // same FFT field (display px) as the reference plan
+  const Dnm = D * 1e6;
+  const dxn = lambdas.map(l => 2 * l * s / (Dnm * K * p));
+  const area = Math.PI * (pupil.outer ** 2 - pupil.inner ** 2) - pupil.vanes * 2 * pupil.vaneHW * (pupil.outer - pupil.inner);
+  const w = new Float32Array(24);
+  lambdas.forEach((_, k) => { for (let c = 0; c < 3; c++) w[3 * k + c] = weights[k][c] * dxn[k] ** 2 / (K * K * area); });
+  return { ...ref, K, s, dxn, w, shift: s % 2 ? 0 : -0.5 };
+}
+
+const out = [];
+const base = { scope: { D: 150, F: 600, mirror: 'parabola', K: 0, secondary: 42, vanes: 4, vaneWidth: 1, comaCorrector: false,
+  errors: { astig: 0, astigAngle: 0, pinch: 0, pinchAngle: 0, zone: 0, zoneR: 0.7, edge: 0 } },
+  eyepiece: { f: 10, afov: 52, astT: 0, astS: 0 }, focus: 0 };
+for (const [label, mirror, dz] of [['parabola focus', 'parabola', 0], ['sphere best', 'sphere', 0], ['parabola +0.3mm', 'parabola', 0.3], ['parabola +1mm', 'parabola', 1], ['sphere -1mm', 'sphere', -1], ['parabola +3mm', 'parabola', 3]]) {
+  const st = structuredClone(base);
+  st.scope.mirror = mirror;
+  st.focus = bestFocusSA(st.scope) + dz;
+  const D = st.scope.D;
+  const pupil = { outer: 1, inner: 42 / 150, vanes: 4, vaneHW: 0.5 / 75, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+  const wf = wavefront(st, [0, 0], [0, 0]);
+  for (const perPixel of [1, 1.5, 2, 3, 4, 8]) {
+    const p = perPixel * lmin * 1e-9 / (D * 1e-3);
+    const ref = planPSF({ D, pixelRad: p, lambdas, weights, slopeNm: maxSlope(wf, 1, pupil.inner), pupil, Kmax: 4096, Tmax: 64 });
+    const a = tile(withBin(ref, Math.ceil(2 * perPixel - 1e-9), D, p, pupil), pupil, wf);
+    const b = tile(withBin(ref, Math.ceil(perPixel - 1e-9), D, p, pupil), pupil, wf);
+    let peak = 0, maxDiff = 0, sumA = 0, sumB = 0;
+    for (let i = 1; i < a.length; i += 4) { peak = Math.max(peak, a[i]); maxDiff = Math.max(maxDiff, Math.abs(a[i] - b[i])); sumA += a[i]; sumB += b[i]; }
+    out.push(`${label.padEnd(16)} pix=${String(perPixel).padEnd(4)} sNyq=${Math.ceil(2 * perPixel - 1e-9)} T=${ref.T} sMin=${Math.ceil(perPixel)}  maxDiff/peak=${(maxDiff / peak).toFixed(4)}  energy ${sumA.toFixed(4)} vs ${sumB.toFixed(4)}`);
+  }
+}
+window.RESULT = out.join('\n');
+</script></body></html>
