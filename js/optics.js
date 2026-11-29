@@ -17,6 +17,7 @@
 import { DEG } from './units.js';
 
 export const REF_WAVELENGTH = 550; // nm, used for "waves" in the UI
+export const NOTICEABLE_RMS = 0.05; // waves RMS (tilt removed) of a wavefront change that noticeably changes the PSF
 
 /**
  * Field-stop diameter (mm): the published value, else the usual estimate f * AFOV (so that
@@ -32,8 +33,9 @@ export function derived(scope, eyepiece, observer) {
   const tfov = fieldStop / scope.F; // rad
   const effAperture = Math.min(scope.D, mag * observer.pupil);
   const obstruction = scope.secondary / scope.D;
-  // Clear aperture area (mm^2): annulus minus spider vanes (vanes run from the hub to the rim).
-  const vaneLen = (scope.D - scope.secondary) / 2;
+  // Clear area (mm^2) of the aperture the eye uses: annulus minus spider vanes (vanes run from the
+  // hub to the rim).
+  const vaneLen = (effAperture - scope.secondary) / 2;
   const clearArea = Math.PI / 4 * (effAperture ** 2 - scope.secondary ** 2) - scope.vanes * scope.vaneWidth * vaneLen;
   return { N, mag, exitPupil, fieldStop, tfov, effAperture, obstruction, clearArea };
 }
@@ -75,7 +77,6 @@ export function wavefront(state, fieldMM, axisTheta) {
   const y = scope.D / 2, F = scope.F;
   const nm = 1e6;
   const wf = emptyWavefront();
-  const lam = REF_WAVELENGTH;
 
   wf.w020 = defocusNm(scope, focus);
   wf.w040 = (1 + conic(scope)) * y ** 4 / (32 * F ** 3) * nm;
@@ -91,7 +92,14 @@ export function wavefront(state, fieldMM, axisTheta) {
     addAstig(wf, y * y * thMag * thMag / (2 * F) * nm, thAng);
   }
 
-  // Eyepiece field curvature / astigmatism, given in diopters at the field-stop edge.
+  addEyepieceAberrations(wf, eyepiece, N, fieldMM);
+  addFigureErrors(wf, scope.errors);
+  return wf;
+}
+
+/** Eyepiece field curvature / astigmatism, given in diopters at the field-stop edge. */
+function addEyepieceAberrations(wf, eyepiece, N, fieldMM) {
+  const nm = 1e6;
   const r = Math.hypot(fieldMM[0], fieldMM[1]);
   const h2 = (r / (fieldStopDiameter(eyepiece) / 2)) ** 2;
   if (h2 > 0) {
@@ -99,9 +107,11 @@ export function wavefront(state, fieldMM, axisTheta) {
     wf.w020 += toW(eyepiece.astS * h2);
     addAstig(wf, toW((eyepiece.astT - eyepiece.astS) * h2), Math.atan2(fieldMM[1], fieldMM[0]));
   }
+}
 
-  // Mirror figure errors (UI values are waves P-V at the reference wavelength).
-  const e = scope.errors;
+/** Mirror figure errors (UI values are waves P-V at the reference wavelength). */
+function addFigureErrors(wf, e) {
+  const lam = REF_WAVELENGTH;
   addAstig(wf, e.astig * lam, e.astigAngle * DEG);
   wf.w020 -= e.astig * lam / 2; // keep astigmatism centered on the original focus
   const pa = e.pinchAngle * DEG;
@@ -109,6 +119,19 @@ export function wavefront(state, fieldMM, axisTheta) {
   wf.tref[1] += e.pinch * lam / 2 * Math.sin(3 * pa);
   wf.zone = [e.zone * lam, e.zoneR, 0.08];
   wf.edge = [-e.edge * lam, 0.85];
+}
+
+/** The eyepiece's aberrations alone at a field position (terms as for wavefront()). */
+export function eyepieceWavefront(eyepiece, scope, fieldMM) {
+  const wf = emptyWavefront();
+  addEyepieceAberrations(wf, eyepiece, scope.F / scope.D, fieldMM);
+  return wf;
+}
+
+/** The mirror's figure errors alone (terms as for wavefront()). */
+export function figureWavefront(errors) {
+  const wf = emptyWavefront();
+  addFigureErrors(wf, errors);
   return wf;
 }
 

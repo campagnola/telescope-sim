@@ -7,10 +7,12 @@
 import { GLContext } from '../js/gl/glutil.js';
 import { FFT } from '../js/gl/fft.js';
 import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { ClassicPupils } from '../js/gl/pupil_classic.js';
 import { wavefront, maxSlope, bestFocusSA, spectralWeights, WAVELENGTHS } from '../js/optics.js';
 
 const ctx = new GLContext(document.getElementById('gl'));
 const eng = new PSFEngine(ctx, new FFT(ctx));
+const classic = new ClassicPupils(ctx);
 const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
 const base = { scope: { D: 150, F: 600, mirror: 'sphere', K: 0, secondary: 42, vanes: 4, vaneWidth: 1, comaCorrector: false,
   errors: { astig: 0, astigAngle: 0, pinch: 0, pinchAngle: 0, zone: 0, zoneR: 0.7, edge: 0 } },
@@ -20,9 +22,9 @@ const pupil = { outer: 1, inner: 42 / 150, vanes: 4, vaneHW: 0.5 / 75, vaneAngle
 function tile(set, wf, p) {
   const lambdas = WAVELENGTHS[set];
   const { weights } = spectralWeights(lambdas);
-  const plan = planPSF({ D: 150, pixelRad: p, lambdas, weights, slopeNm: maxSlope(wf, 1, pupil.inner), pupil });
+  const plan = planPSF({ D: 150, pixelRad: p, lambdas, weights, slopeNm: maxSlope(wf, 1, pupil.inner), pupil, level: Infinity });
   const dest = ctx.target(plan.T, plan.T);
-  eng.compute(plan, pupil, wf, dest);
+  eng.compute(plan, classic.field(pupil, wf), dest);
   const px = ctx.readFloat(dest);
   ctx.deleteTarget(dest);
   return { px, T: plan.T, sampled: plan.sampled };

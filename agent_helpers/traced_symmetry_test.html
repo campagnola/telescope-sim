@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// Through focus with the ray-traced wavefront: (1) a parabola with a small primary tilt (coma, and
+// astigmatism ~1% of it) through a symmetric pupil (the rim alone, no obstruction, vanes or clips)
+// gives the same image at +-0.6 mm from best focus, as any odd aberration must; with the traced
+// clear aperture (shadows moved by the tilted starlight) the two sides differ. (2) A sphere 1 mm
+// inside best focus (beyond its marginal focus, 0.54 mm inside) has its light in a bright outer
+// ring, 1 mm beyond in the centre: the intensity near each disc's edge relative to its centre.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { TracedPupils } from '../js/gl/pupil_traced.js';
+import { spectralWeights, derived, pupilGeometry } from '../js/optics.js';
+import { defaultState, opticsState } from '../js/state.js';
+import { mirrorPose } from '../js/collimation.js';
+import { traceField, pupilWave, focuserZero, forNodes, maxSlopeTraced, bestFocus } from '../js/raytrace.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const traced = new TracedPupils(ctx);
+const lambdas = [550, 550], { weights } = spectralWeights(lambdas);
+const out = [];
+const psfAt = (o, d, pose, trace, x, p) => {
+  const W = pupilWave(trace, o.scope, o.eyepiece, pose, [0, 0], x);
+  const plan = planPSF({ D: o.scope.D, pixelRad: p, lambdas, weights, slopeNm: maxSlopeTraced(trace, W, 1), pupil: pupilGeometry(o.scope, d), Tmax: 256, Kmin: 512, level: Infinity });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, traced.field(0, trace, W, 1), dest);
+  const px = ctx.readFloat(dest);
+  ctx.deleteTarget(dest);
+  return { px, T: plan.T };
+};
+const setup = (mirror, primary) => {
+  const state = defaultState(), s = state.slots.A;
+  Object.assign(s.scope, { mirror, F: 650 });
+  s.collimation.primary = primary;
+  const o = opticsState(state), d = derived(o.scope, o.eyepiece, o.observer), pose = mirrorPose(o.scope, o.collimation);
+  const ref = focuserZero(o.scope, pose), trace = traceField(o.scope, pose, [0, 0], ref);
+  return { o, d, pose, trace, best: bestFocus(trace, o.scope, o.eyepiece, pose, [0, 0], ref, 1) };
+};
+{
+  const { o, d, pose, trace, best } = setup('parabola', [0.25, 0, 0]);
+  const p = 0.6 / (2 * 650 / 150) / 650 / 25; // disc radius ~25 px
+  const symmetric = { ...trace, clear: new Float32Array(trace.clear.length), vanes: [] };
+  forNodes(trace, (k, x, y) => { symmetric.clear[k] = 1 - Math.hypot(x, y); });
+  for (const [label, tr] of [['symmetric pupil', symmetric], ['traced clear aperture', trace]]) {
+    const a = psfAt(o, d, pose, tr, best - 0.6, p), b = psfAt(o, d, pose, tr, best + 0.6, p);
+    let l1 = 0, s = 0;
+    for (let i = 1; i < a.px.length; i += 4) { l1 += Math.abs(a.px[i] - b.px[i]); s += a.px[i]; }
+    out.push(`parabola, screw A +0.25, ${label}: L1(-0.6 mm, +0.6 mm) = ${(l1 / s).toFixed(4)}`);
+  }
+}
+{
+  const { o, d, pose, trace, best } = setup('sphere', [0, 0, 0]);
+  const p = 1.0 / (2 * 650 / 150) / 650 / 25;
+  for (const dz of [-1.0, 1.0]) {
+    const { px, T } = psfAt(o, d, pose, trace, best + dz, p);
+    // Azimuthal mean intensity by radius; the disc's edge where 95% of its light is enclosed.
+    const sum = new Float64Array(T), cnt = new Float64Array(T);
+    for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
+      const r = Math.round(Math.hypot(x - T / 2, y - T / 2));
+      if (r < T) { sum[r] += px[4 * (y * T + x) + 1]; cnt[r]++; }
+    }
+    const prof = Array.from(sum, (v, r) => cnt[r] ? v / cnt[r] : 0), total = sum.reduce((a, v) => a + v, 0);
+    let edge = 0;
+    for (let acc = 0; acc < 0.95 * total; edge++) acc += sum[edge];
+    const mean = (a, b) => { let v = 0, n = 0; for (let r = Math.round(a); r <= Math.round(b); r++) { v += prof[r]; n++; } return v / n; };
+    out.push(`sphere ${dz > 0 ? 'beyond' : 'inside'} best focus by 1.0 mm: edge at ${edge} px; mean intensity near the edge (80-100%) / centre (0-30%) = ${(mean(0.8 * edge, edge) / mean(0, 0.3 * edge)).toFixed(2)}`);
+  }
+}
+window.RESULT = out.join('\n');
+</script></body></html>

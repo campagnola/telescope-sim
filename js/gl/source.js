@@ -2,6 +2,7 @@
 // magnitude: an sRGB picture (colour), or half floats carried by a 16-bit PNG (monochrome).
 import { LUMA } from '../optics.js';
 import { decodeGray16 } from '../png16.js';
+import { pooledMoments } from '../vision.js';
 
 const SRGB_TO_LINEAR = Float64Array.from({ length: 256 }, (_, i) => {
   const c = i / 255;
@@ -30,8 +31,8 @@ function mipmapped(gl, upload) {
 
 /**
  * Load `image` ({ url, scale, encoding: 'half' for half floats }). Returns { id, tex,
- * size: [w, h], scale, mono, sum, moment }: sum = total pixel luminance, moment = luminance-
- * weighted mean pixel luminance (sum L^2 / sum L), in texture units (linear).
+ * size: [w, h], scale, mono, sum, area, pooled }: sum = total pixel luminance in texture units
+ * (linear), area in arcsec^2, pooled = vision.js pooledMoments of the pixel luminances.
  */
 export async function loadSource(gl, image) {
   const res = await fetch(image.url);
@@ -56,9 +57,9 @@ export async function loadSource(gl, image) {
     }
     mono = false;
   }
-  let sum = 0, sum2 = 0;
-  for (const v of lum) { sum += v; sum2 += v * v; }
+  const sum = lum.reduce((a, v) => a + v, 0);
   // A NaN or empty image would otherwise scale to an invisible object.
   if (!(sum > 0)) throw new Error(`${image.url}: total pixel luminance is ${sum}`);
-  return { id: image.url, tex, size, scale: image.scale, mono, sum, moment: sum2 / sum };
+  return { id: image.url, tex, size, scale: image.scale, mono, sum, area: size[0] * size[1] * image.scale ** 2,
+    pooled: pooledMoments(lum, size[0], size[1], image.scale) };
 }

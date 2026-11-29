@@ -3,17 +3,11 @@
 // The eyepiece/tool view looks down the focuser (-x) with right = +y and up = +z.
 
 import { DEG } from './units.js';
+import { add, sub, mul, dot, cross, norm } from './vec3.js';
 
 export const PRIMARY_PITCH = 0.7;    // mm per turn of a primary collimation screw
 export const SECONDARY_PITCH = 0.5;  // mm per turn of a secondary tilt screw
 const SCREW_ANGLES = [90, 210, 330].map(a => a * DEG);
-
-const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = a => mul(a, 1 / Math.hypot(...a));
 
 /** Rotate v about unit axis k by angle (Rodrigues). */
 function rotate(v, k, ang) {
@@ -36,6 +30,10 @@ export function tubeGeometry(scope) {
     xToolBottom: Rt + 18, rTool: 15.5,   // bottom of the cheshire / sight tube (1.25")
     xEye: hf + 30, rPeep: 1.5,           // peephole
     holderLen: scope.secondary * 0.9,
+    zTop: scope.F + scope.D * 0.6,      // tube opening
+    vaneInner: scope.secondary * 0.45, vaneHalfHeight: 10, // vanes: boxes from the hub to the wall
+    // Three mirror clips: reach in from the rim, half width, angles in the mirror's frame.
+    clipReach: 4, clipHalfWidth: 6, clipAngles: [150, 270, 30].map(a => a * DEG),
   };
 }
 
@@ -85,7 +83,7 @@ export function mirrorPose(scope, col) {
 }
 
 /** Reflect point p across the secondary plane. */
-function mirrorPoint(p, pose) { return sub(p, mul(pose.n, 2 * dot(sub(p, pose.C), pose.n))); }
+export function mirrorPoint(p, pose) { return sub(p, mul(pose.n, 2 * dot(sub(p, pose.C), pose.n))); }
 
 function inEllipse(p, pose) {
   const r = sub(p, pose.Ce);
@@ -101,8 +99,7 @@ function inEllipse(p, pose) {
 export function vignettingMask(scope, pose, res = 96) {
   const out = new Float32Array(res * res);
   // Image point (before the secondary) of the star centered in the eyepiece.
-  const focal = [pose.g.hf, 0, pose.g.zs];
-  const I = mirrorPoint(focal, pose);
+  const I = mirrorPoint(focalPoint(pose, [0, 0], pose.g.hf), pose);
   let blocked = 0;
   for (let j = 0; j < res; j++) for (let i = 0; i < res; i++) {
     const py = (2 * (i + 0.5) / res - 1) * scope.D / 2, px = (2 * (j + 0.5) / res - 1) * scope.D / 2;
@@ -117,15 +114,25 @@ export function vignettingMask(scope, pose, res = 96) {
   return { mask: out, res, blocked };
 }
 
+/** Point of the observing plane at focuser position x for focal-plane position fieldMM (eyepiece frame). */
+export function focalPoint(pose, fieldMM, x) { return [x, fieldMM[0], pose.g.zs + fieldMM[1]]; }
+
+/**
+ * Direction toward the star whose chief ray (reflected at the primary's vertex) meets point Q
+ * beyond the secondary.
+ */
+export function starDirection(pose, Q) {
+  const r = norm(sub(mirrorPoint(Q, pose), pose.V)); // chief ray after the primary, unfolded
+  return sub(mul(pose.a, 2 * dot(r, pose.a)), r);
+}
+
 /**
  * Centers of the secondary's shadow and of the spider's hub on the primary, in normalized pupil
  * coordinates, for the star imaged at focal-plane position fieldMM (eyepiece frame). The star's
  * light arrives along its direction, so the shadows move with it.
  */
 export function pupilShadows(scope, pose, fieldMM) {
-  const I = mirrorPoint([pose.g.hf, fieldMM[0], pose.g.zs + fieldMM[1]], pose); // image before the secondary
-  const r = norm(sub(I, pose.V)); // chief ray, reflected at the mirror center
-  const s = sub(mul(pose.a, 2 * dot(r, pose.a)), r); // toward the star
+  const s = starDirection(pose, focalPoint(pose, fieldMM, pose.g.hf));
   const onPupil = p => {
     const t = (p[2] - pose.V[2]) / s[2];
     return [(p[1] - s[1] * t) / (scope.D / 2), (p[0] - s[0] * t) / (scope.D / 2)];

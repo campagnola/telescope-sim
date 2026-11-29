@@ -9,7 +9,8 @@ for (const sqm of [22, 21.5, 20.3, 18]) {
     for (const f of [25, 10, 5]) {
       const o = opticsState(st); o.scope = { ...o.scope, D, F, secondary: sec }; o.eyepiece = { ...o.eyepiece, f };
       const d = derived(o.scope, o.eyepiece, o.observer);
-      row.push(`${preset} ${d.mag.toFixed(0)}x: ${limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky).toFixed(2)}`);
+      const Ba = eyepieceBackground(o.sky, d, o.scope, o.eyepiece, o.observer); // dark sky: the eye adapts to it
+      row.push(`${preset} ${d.mag.toFixed(0)}x: ${limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, Ba).toFixed(2)}`);
     }
   }
   console.log(row.join(' | '));

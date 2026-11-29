@@ -1,7 +1,7 @@
 // Map with a fixed capacity that drops its least recently used entries; dropped values are
-// passed to onEvict (e.g. to free GPU resources).
+// passed to onEvict, if given (e.g. to free GPU resources).
 export class LRU {
-  constructor(capacity, onEvict) {
+  constructor(capacity, onEvict = () => {}) {
     this.capacity = capacity;
     this.onEvict = onEvict;
     this.map = new Map(); // insertion order = least recently used first

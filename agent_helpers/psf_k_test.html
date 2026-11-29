@@ -7,11 +7,13 @@
 import { GLContext } from '../js/gl/glutil.js';
 import { FFT } from '../js/gl/fft.js';
 import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { ClassicPupils } from '../js/gl/pupil_classic.js';
 import { spectralWeights } from '../js/optics.js';
 
 const ctx = new GLContext(document.getElementById('gl'));
 const fft = new FFT(ctx);
 const eng = new PSFEngine(ctx, fft);
+const classic = new ClassicPupils(ctx);
 const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
 const pupil = { outer: 1, inner: 0, vanes: 0, vaneHW: 0, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
 const wf = { w020: 0, w040: 0, coma: [0, 0], astig: [0, 0], tref: [0, 0], zone: [0, 0.7, 0.08], edge: [0, 0.85], tilt: [0, 0] };
@@ -19,9 +21,9 @@ const lambdas = [550, 550];
 const { weights } = spectralWeights(lambdas);
 const out = [];
 for (const Kmin of [128, 144, 192, 256, 288, 384, 576]) {
-  const plan = planPSF({ D: 150, pixelRad: 2 * 550e-9 / 0.15 / 2, lambdas, weights, slopeNm: 0, pupil, Kmin, Kmax: Kmin });
+  const plan = planPSF({ D: 150, pixelRad: 2 * 550e-9 / 0.15 / 2, lambdas, weights, slopeNm: 0, pupil, Kmin, Kmax: Kmin, level: Infinity });
   const dest = ctx.target(plan.T, plan.T);
-  eng.compute(plan, pupil, wf, dest);
+  eng.compute(plan, classic.field(pupil, wf), dest);
   const px = ctx.readFloat(dest);
   let max = 0, at = null, sum = 0;
   for (let y = 0; y < plan.T; y++) for (let x = 0; x < plan.T; x++) { const v = px[4 * (y * plan.T + x) + 1]; sum += v; if (v > max) { max = v; at = [x, y]; } }

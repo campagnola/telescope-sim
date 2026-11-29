@@ -1,26 +1,28 @@
 import { GLContext } from './gl/glutil.js';
 import { EyepieceRenderer, atlasPoints } from './gl/eyepiece.js';
-import { planPSF, psfWavelengths } from './gl/psf.js';
+import { planPSF, psfWavelengths, psfRadius } from './gl/psf.js';
 import { probeGPU, pairsPerFrame, perSubmission, fftMs, GpuFence, BENCH_N } from './gl/perf.js';
 import { loadSource } from './gl/source.js';
 import { fftSizes } from './gl/fft.js';
 import { Panel, clamp } from './ui.js';
 import { loadState, saveState, clearState, opticsState, productEyepiece, eyepieceProduct, productKey, catalogModel, SCOPE_PRESETS, EYEPIECE_PRESETS, SQM_PRESETS } from './state.js';
 import { EYEPIECE_CATALOG } from './eyepiece_catalog.js';
-import { derived, fieldStopDiameter, wavefront, wavefrontStats, wavefrontDifference, maxSlope, bestFocusSA, defocusNm, comaTolerance, pupilGeometry, spectralWeights, REF_WAVELENGTH } from './optics.js';
+import { derived, fieldStopDiameter, defocusNm, comaTolerance, spectralWeights, REF_WAVELENGTH } from './optics.js';
 import { friedParameter, friedAt, tiltRms, seeingFwhm, seeingHaloRadius, seeingSpillRadius } from './atmosphere.js';
 import { makeStars } from './sky.js';
 import { OBJECTS, objectStars } from './objects.js';
-import { mirrorPose, pupilShadows, vignettingMask, traceLaser, randomMisalignment, alignedCollimation, PRIMARY_PITCH } from './collimation.js';
+import { mirrorPose, traceLaser, randomMisalignment, alignedCollimation, PRIMARY_PITCH } from './collimation.js';
+import { ClassicPupils } from './gl/pupil_classic.js';
+import { TracedPupils } from './gl/pupil_traced.js';
 import { CheshireRenderer } from './gl/cheshire.js';
 import { drawLaser } from './laser.js';
-import { LRU } from './lru.js';
 import { ARCSEC, ARCMIN } from './units.js';
-import { starIlluminance, limitingMagnitude, nakedEyeLimit, surfaceMag, displayTone } from './vision.js';
+import { starIlluminance, limitingMagnitude, nakedEyeLimit, surfaceMag, eyepieceBackground, adaptationLuminance, eyepieceFieldFactor, thresholdIncrement, visionRegime } from './vision.js';
+import { displayMapping } from './display.js';
 
 const FILL = 0.96; // fraction of the view occupied by the field stop at zoom 1
-// Seeing halo level, as a fraction of a threshold star's peak, beyond which light is invisible
-// (well under one 8-bit display step); it bounds the star window.
+// Light level, as a fraction of a threshold star's peak, below which light is invisible (well
+// under one 8-bit display step); it bounds each star's PSF wings and seeing halo.
 const HALO_LEVEL = 0.01;
 // Light of an extended object, as a fraction of its surface brightness, that may wrap around the
 // image window or be cut off at its edge (well under one 8-bit display step near black when the
@@ -54,6 +56,7 @@ let atlasInfo = null;     // ... of the finished atlas
 let imageInfo = null;     // ... plus tone and stars of the image being composed
 let shown = null;         // ... of the displayed image
 let psfPairsPerFrame = 1, imageUnitsPerFrame = 1;
+let preparing = false;    // the optics model is preparing the next PSF atlas
 const sources = new Map(); // object image url -> loaded source (null while loading)
 const anim = { tilt: [0, 0], logr0: 0, last: performance.now() };
 const fps = { frames: 0, since: performance.now(), el: document.getElementById('fps') };
@@ -90,30 +93,31 @@ function geometry() {
   const o = opticsState(state);
   const d = derived(o.scope, o.eyepiece, o.observer);
   const N = renderSize();
-  const { fsR } = viewLayout();
+  const { fsR, side } = viewLayout();
   const viewRad = d.tfov / (2 * fsR);
-  return { o, d, N, viewRad, p: viewRad / N, fsR };
+  // Radius (px) of the visible part of the field: the field stop, or the image's corners.
+  return { o, d, N, viewRad, p: viewRad / N, fsR, sideCss: side, visibleR: Math.min(N / 2 * Math.SQRT2, fsR * N) };
 }
 
 function pose() { return mirrorPose(slot().scope, slot().collimation); }
 
 /**
- * The secondary's vignetting of the on-axis beam: texture and blocked fraction. A few recent
- * collimation states are kept, so the PSF cache recognizes their textures.
+ * Optics models: the one place where they differ is the pupil function of the PSF at each atlas
+ * tile; everything downstream (PSF transform, atlas, image, seeing, display) is shared.
+ * model.label names it; model.view({ o, d, pose }) gives, for the active telescope:
+ *   pupil                     nominal aperture (normalizes the PSF's energy)
+ *   differs(mmA, mmB)         whether the PSF differs noticeably between two focal-plane points
+ *   tiles(mms)                per point: { key, slopeNm (max wavefront slope), field() }
+ *   probe(mm)                 readouts: { pv, rms, strehl, fromBest (mm), vignetted, note }
+ *   focusTargets()            focuser positions { best, paraxial } (mm)
+ * differs and tiles return null while the model is still preparing (it then continues on the
+ * next call); model.progress is the fraction prepared.
  */
-const vignettings = new LRU(4, v => ctx.gl.deleteTexture(v.tex)); // collimation key -> { tex, blocked }
-function vignetting() {
-  const s = slot();
-  const key = JSON.stringify([s.scope.D, s.scope.F, s.scope.secondary, s.collimation]);
-  let v = vignettings.get(key);
-  if (!v) {
-    const { mask, res, blocked } = vignettingMask(s.scope, pose());
-    const data = new Uint8Array(res * res * 4);
-    mask.forEach((m, i) => data.fill(Math.round(m * 255), 4 * i, 4 * i + 4));
-    v = { tex: ctx.texture(res, res, { internal: 'RGBA8', filter: 'LINEAR', data }), blocked: blocked / (res * res * Math.PI / 4) };
-    vignettings.set(key, v);
-  }
-  return v;
+const OPTICS = { classic: new ClassicPupils(ctx), traced: new TracedPupils(ctx) };
+const opticsModel = () => OPTICS[state.view.optics];
+function opticsView() {
+  const o = opticsState(state);
+  return opticsModel().view({ o, d: derived(o.scope, o.eyepiece, o.observer), pose: pose() });
 }
 
 /** Stars and planets span a tiny field: one PSF, computed where they are, serves them. */
@@ -122,42 +126,49 @@ function compactTarget() {
   return t === 'star' || t === 'double' || OBJECTS[t]?.compact === true;
 }
 
-/** Start the PSF atlas for the current settings; returns the geometry and plan it is for. */
+/**
+ * Start the PSF atlas for the current settings; returns the geometry and plan it is for, or null
+ * while the optics model prepares.
+ */
 function beginPSF() {
   const g = geometry();
   const { o, d, N, p } = g;
-  const ps = pose();
+  const optics = opticsView();
   const toMM = px => [px[0] * p * o.scope.F, px[1] * p * o.scope.F];
-  const wavefrontAt = fieldPx => wavefront(o, toMM(fieldPx), ps.axisTheta);
-  const pupil = { ...pupilGeometry(o.scope, d), vignetting: vignetting().tex };
-  const pupilAt = fieldPx => ({ ...pupil, ...pupilShadows(o.scope, ps, toMM(fieldPx)) });
   const pArc = p / ARCSEC;
   const anchor = compactTarget() ? [-state.view.pan[0] / pArc, -state.view.pan[1] / pArc] : null;
   // Other targets get a field-dependent atlas when the PSF changes noticeably across the field.
-  const edgePx = Math.min(N / 2 * Math.SQRT2, g.fsR * N); // visible field radius
-  const uniform = anchor !== null
-    || wavefrontStats(wavefrontDifference(wavefrontAt([edgePx, 0]), wavefrontAt([0, 0])), pupil.outer, pupil.inner).rms < 0.05;
+  const edgePx = g.visibleR;
+  const differs = anchor === null && optics.differs(toMM([edgePx, 0]), toMM([0, 0]));
+  if (differs === null) return null;
   // Atlas tiles beyond the field stop stand for the field edge in their direction.
   const inField = ([x, y]) => { const k = Math.min(1, edgePx / Math.hypot(x, y)); return [x * k, y * k]; };
   const lambdas = psfWavelengths(o.scope.D, p);
   const { weights, channelLambda } = spectralWeights(lambdas);
+  // The tiles hold the brightest star's wings down to its visibility level.
+  // (Against the sky: the adaptation luminance is not known until the image is composed.)
+  const sky = eyepieceBackground(o.sky, d, o.scope, o.eyepiece, o.observer);
+  const { stars } = sceneStars(o, d, sky);
+  const brightest = stars.reduce((m, st) => Math.min(m, st.mag), Infinity);
+  const level = wingLevel(o, d, p, sky, starIlluminance(brightest, d, o.scope, o.eyepiece, o.observer, o.sky));
   const atlas = G => {
     const points = anchor ? [anchor] : atlasPoints(G, N).map(inField);
-    const wavefronts = points.map(wavefrontAt);
-    const slopeNm = Math.max(...wavefronts.map(wf => maxSlope(wf, pupil.outer, pupil.inner)));
-    return { G, wavefronts, pupils: points.map(pupilAt),
-      plan: planPSF({ D: o.scope.D, pixelRad: p, lambdas, weights, slopeNm, pupil, Tmax: G > 3 ? 256 : 512 }) };
+    const tiles = optics.tiles(points.map(toMM));
+    if (tiles === null) return null;
+    const slopeNm = Math.max(...tiles.map(t => t.slopeNm));
+    return { G, tiles, plan: planPSF({ D: o.scope.D, pixelRad: p, lambdas, weights, slopeNm, pupil: optics.pupil, level, Tmax: G > 3 ? 256 : 512 }) };
   };
   // The finest atlas whose tiles hold the PSF (5x5 atlas tiles are limited to 256 px).
   let job;
-  for (const G of uniform ? [1] : [5, 3, 1]) {
+  for (const G of differs ? [5, 3, 1] : [1]) {
     job = atlas(G);
+    if (job === null) return null;
     if (job.plan.sampled) break;
   }
-  renderer.beginPSF({ N, plan: job.plan, pupils: job.pupils, wavefronts: job.wavefronts, G: job.G });
+  renderer.beginPSF({ N, plan: job.plan, tiles: job.tiles, G: job.G });
   psfPairsPerFrame = pairsPerFrame(gpu, job.plan);
-  return { ...g, plan: job.plan, G: job.G, channelLambda, pupil, anchor,
-    probe: wavefrontAt(anchor ?? [0, 0]) }; // wavefront shown in the readouts
+  return { ...g, plan: job.plan, G: job.G, channelLambda, anchor, opticsLabel: opticsModel().label,
+    probe: optics.probe(toMM(anchor ?? [0, 0])) }; // shown in the readouts
 }
 
 function seeingRad() { return state.sky.seeing * ARCSEC; }
@@ -172,7 +183,31 @@ function imageSource(image) {
 }
 
 /**
- * Start composing the image on the finished atlas; returns the image's geometry, tone and stars,
+ * The target's stars (and a cluster's glow), drawn individually down to a magnitude below the
+ * limit against the sky luminance `sky` alone.
+ */
+function sceneStars(o, d, sky) {
+  const fieldRadiusArcsec = d.tfov / 2 / ARCSEC;
+  const magLimit = Math.min(17, limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, sky) + 1);
+  const key = JSON.stringify([state.target, state.target.type === 'grid' ? fieldRadiusArcsec.toFixed(0) : 0, magLimit.toFixed(1)]);
+  if (starsCache.key !== key) {
+    const obj = OBJECTS[state.target.type];
+    starsCache = { key, ...(obj ? objectStars(obj, magLimit) : { stars: makeStars(state.target, fieldRadiusArcsec, magLimit), glow: null }) };
+  }
+  return starsCache;
+}
+
+/**
+ * Fraction of a star's light (illuminance E) per display pixel below which it is invisible:
+ * HALO_LEVEL of the threshold increment of a one-pixel target against background luminance B.
+ */
+function wingLevel(o, d, p, B, E) {
+  const omega = (p * d.mag) ** 2; // apparent solid angle of an image pixel
+  return HALO_LEVEL * thresholdIncrement(B, omega, eyepieceFieldFactor(o.observer)) * omega / E;
+}
+
+/**
+ * Start composing the image on the finished atlas; returns the image's geometry, display mapping and stars,
  * or null while the object's image loads.
  */
 function beginImage(a) {
@@ -180,42 +215,42 @@ function beginImage(a) {
   const obj = OBJECTS[state.target.type];
   const image = obj?.image ? imageSource(obj.image) : null;
   if (obj?.image && !image) return null;
-  const lim = limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky);
-  const fieldRadiusArcsec = d.tfov / 2 / ARCSEC;
-  const magLimit = Math.min(17, lim + 1);
-  const key = JSON.stringify([state.target, state.target.type === 'grid' ? fieldRadiusArcsec.toFixed(0) : 0, magLimit.toFixed(1)]);
-  if (starsCache.key !== key) {
-    starsCache = { key, ...(obj ? objectStars(obj, magLimit) : { stars: makeStars(state.target, fieldRadiusArcsec, magLimit), glow: null }) };
-  }
+  const sky = eyepieceBackground(o.sky, d, o.scope, o.eyepiece, o.observer);
+  const { stars, glow } = sceneStars(o, d, sky);
   const E0 = starIlluminance(0, d, o.scope, o.eyepiece, o.observer, o.sky);
   // Extended light: the object's image, or the glow of a cluster's undrawn stars. `surface` is
   // the eyepiece luminance per unit source value (source pixels of `scale` arcsec).
-  const ext = image ? { source: image, mag: obj.mag, color: [1, 1, 1] } : starsCache.glow;
+  const ext = image ? { source: image, mag: obj.mag, color: [1, 1, 1] } : glow;
   const surface = ext && E0 * 10 ** (-0.4 * ext.mag) / (ext.source.sum * (ext.source.scale * ARCSEC * d.mag) ** 2);
-  const adapt = obj?.adapt ? surface * image.moment : 0;
-  const tone = displayTone(d, o.scope, o.eyepiece, o.observer, o.sky, p, seeingRad(), state.view.brightness, adapt);
+  const Ba = adaptationLuminance(sky, Math.PI * (d.tfov / 2) ** 2, d.mag, ext && { surface, source: ext.source });
+  const lim = limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, Ba);
+  const Eth = E0 * 10 ** (-0.4 * lim); // threshold illuminance of a star
+  const display = displayMapping({ Ba, phi: eyepieceFieldFactor(o.observer), sky, pixelRad: p, mag: d.mag, pxCss: a.sideCss / N,
+    poolMax: 2 * a.visibleR, brightness: state.view.brightness });
   const pArc = p / ARCSEC;
   const { T } = renderer.atlasInfo;
   const set = seeingSet(a);
   const fwhmPx = Math.max(...set.flatMap(s => s.r0.map((r0, c) => seeingFwhm(r0, s.lam[c])))) / p;
+  const omega = (p * d.mag) ** 2; // apparent solid angle of an image pixel
   const list = [];
-  for (const s of starsCache.stars) {
+  for (const s of stars) {
     const px = (s.x - state.view.pan[0]) / pArc + N / 2, py = (s.y - state.view.pan[1]) / pArc + N / 2;
     const E = E0 * Math.pow(10, -0.4 * s.mag);
-    const ratio = E / tone.Eth;
-    const faintR = Math.min(T / 2, a.plan.coreR + 4);
-    const radius = ratio > 300 ? T / 2 : faintR + (T / 2 - faintR) * Math.max(0, Math.log10(Math.max(ratio, 1)) / Math.log10(300));
+    const ratio = E / Eth;
+    const radius = psfRadius(a.plan, wingLevel(o, d, p, Ba, E));
     const reach = radius + fwhmPx * seeingHaloRadius(HALO_LEVEL / ratio);
     if (px < -reach || py < -reach || px > N + reach || py > N + reach) continue;
-    list.push({ px, py, flux: E / tone.omega, color: s.color, radius, reach });
+    list.push({ px, py, flux: E / omega, color: s.color, radius, reach });
   }
   const object = ext && { source: ext.source, gain: ext.color.map(c => c * surface), pArc, pan: [...state.view.pan] };
   // The object's light reaches the image from as far as its PSF tile and seeing spill extend.
   const win = imageWindow(list, object ? T / 2 + fwhmPx * seeingSpillRadius(SPILL_LEVEL) : 0, N);
-  renderer.beginImage({ N, win, stars: list, object, seeing: set, pixelRad: p, D: d.effAperture });
+  renderer.beginImage({ N, win, stars: list, object, display: { pools: display.pools, sky, seeing: seeingRad() / p }, seeing: set, pixelRad: p, D: d.effAperture });
   imageUnitsPerFrame = perSubmission(2 * fftMs(gpu, win.W));
-  return { ...a, tone, limit: lim, nStars: list.length, splatPan: [...state.view.pan], seeingImages: set.length };
+  return { ...a, display, sky, adaptation: Ba, limit: lim, nStars: list.length,
+    splatPan: [...state.view.pan], seeingImages: set.length };
 }
+
 
 const WINDOW_SIZES = fftSizes(64, 4096);
 
@@ -304,7 +339,7 @@ function work() {
   // A running job completes before the next starts, so continuous changes still show a stream
   // of finished images.
   const idle = () => !psfInfo && !imageInfo;
-  if (idle() && dirty.psf) { psfInfo = beginPSF(); dirty.psf = false; }
+  if (idle() && dirty.psf) { psfInfo = beginPSF(); dirty.psf = preparing = psfInfo === null; }
   if (psfInfo && renderer.stepPSF(psfPairsPerFrame)) { atlasInfo = psfInfo; psfInfo = null; dirty.stars = true; }
   if (idle() && dirty.stars && atlasInfo) { imageInfo = beginImage(atlasInfo); dirty.stars = imageInfo === null; }
   if (imageInfo && renderer.stepImage(imageUnitsPerFrame)) { shown = imageInfo; imageInfo = null; needPresent = true; updateReadouts(); }
@@ -314,7 +349,7 @@ function work() {
 /** Keeps a job going between display frames, submitting as soon as the GPU is free. */
 function pump() {
   work();
-  pumping = psfInfo !== null || imageInfo !== null;
+  pumping = psfInfo !== null || imageInfo !== null || preparing;
   if (pumping) setTimeout(pump, 0);
 }
 
@@ -324,8 +359,9 @@ function frame(now) {
   // A new canvas size can change the Auto render size.
   if (resizeCanvas(canvas, 1.25 * renderSize())) { needPresent = true; dirty.psf = true; }
   work();
-  if ((psfInfo || imageInfo) && !pumping) { pumping = true; setTimeout(pump, 0); }
-  if (psfInfo) showBusy('Computing PSF', renderer.psfProgress());
+  if ((psfInfo || imageInfo || preparing) && !pumping) { pumping = true; setTimeout(pump, 0); }
+  if (preparing) showBusy('Preparing optics', opticsModel().progress);
+  else if (psfInfo) showBusy('Computing PSF', renderer.psfProgress());
   else if (imageInfo) showBusy('Computing image', renderer.imageProgress());
   else if (dirty.psf || dirty.stars) showBusy([...sources.values()].includes(null) ? 'Loading image' : 'Computing', 0);
   else showBusy(null);
@@ -338,7 +374,7 @@ function frame(now) {
     renderer.present({
       view: { center: [canvas.width / 2, canvas.height / 2], side, fsR: g.fsR,
         lateral: g.o.eyepiece.lateral / (g.o.eyepiece.afov * 30), distortion: g.o.eyepiece.distortion / 100 },
-      tone: g.tone, ...frameMotion(g),
+      tone: g.display, ...frameMotion(g),
     });
     needPresent = false;
     fps.frames++;
@@ -416,27 +452,27 @@ function showError(e) {
 function updateReadouts() {
   const scope = slot().scope;
   const { axisTheta, focusShift } = pose();
-  const { blocked } = vignetting();
   const shiftUm = Math.round(focusShift * 1000);
+  const g = state.view.tool === 'eyepiece' ? shown : null;
   const lines = [
     `Telescope ${state.active}: ${scope.D} mm f/${(scope.F / scope.D).toFixed(1)} ${scope.mirror}`,
     `Collimation error ${(Math.hypot(...axisTheta) / ARCMIN).toFixed(1)}' (tolerance ≈ ${(comaTolerance(scope) / ARCMIN).toFixed(1)}')`
-      + (shiftUm ? `  focus moved ${shiftUm > 0 ? '+' : ''}${shiftUm} µm` : '') + (blocked > 0.002 ? `  vignetting ${(blocked * 100).toFixed(0)}%` : ''),
+      + (shiftUm ? `  focus moved ${shiftUm > 0 ? '+' : ''}${shiftUm} µm` : '')
+      + (g && g.probe.vignetted > 0.002 ? `  vignetting ${(g.probe.vignetted * 100).toFixed(0)}%` : ''),
   ];
-  const g = shown;
-  if (state.view.tool === 'eyepiece' && g) {
-    const { o, d } = g;
-    const st = wavefrontStats(g.probe, g.pupil.outer, g.pupil.inner);
-    const dz = o.focus - bestFocusSA(o.scope);
+  if (g) {
+    const { o, d, probe } = g;
+    const dz = probe.fromBest;
     const w020 = defocusNm(o.scope, dz) / REF_WAVELENGTH;
     lines.push(
+      `Optics model: ${g.opticsLabel}${probe.note ? ` (${probe.note})` : ''}`,
       `Mag ${d.mag.toFixed(0)}×  TFOV ${(d.tfov / ARCMIN).toFixed(1)}'  exit pupil ${d.exitPupil.toFixed(2)} mm`,
       `Resolution (Dawes) ${(116 / d.effAperture).toFixed(2)}"  obstruction ${(d.obstruction * 100).toFixed(0)}%`,
       `Focus ${dz >= 0 ? '+' : ''}${(dz * 1000).toFixed(0)} µm from best (${w020 >= 0 ? '+' : ''}${w020.toFixed(1)} λ defocus)`,
-      `Wavefront (${g.anchor ? 'at star' : 'center'}) P-V ${st.pv.toFixed(2)} λ  RMS ${st.rms.toFixed(3)} λ  Strehl ${st.strehl.toFixed(2)}`,
-      `Sky in eyepiece ${surfaceMag(g.tone.bgLum).toFixed(1)} mag/arcsec²`,
+      `Wavefront (${g.anchor ? 'at star' : 'center'}) P-V ${probe.pv.toFixed(2)} λ  RMS ${probe.rms.toFixed(3)} λ  Strehl ${probe.strehl.toFixed(2)}`,
+      `Sky in eyepiece ${surfaceMag(g.sky).toFixed(1)} mag/arcsec²  eye adapted to ${g.adaptation.toPrecision(2)} cd/m² (${visionRegime(g.adaptation)})`,
       `Limiting mag ≈ ${g.limit.toFixed(1)} (naked eye ${nakedEyeLimit(o.sky, o.observer).toFixed(1)})`,
-      `Render ${g.N}px  PSF K=${g.plan.K} s=${g.plan.s} T=${g.plan.T} atlas ${g.G}×${g.G}${g.plan.sampled ? '' : ' (undersampled)'}`,
+      `Render ${g.N}px  PSF K=${g.plan.K} s=${g.plan.s} T=${g.plan.T} atlas ${g.G}×${g.G}${g.plan.sampled ? '' : ' (undersampled)'}${g.plan.wingsHeld ? '' : ' (wings cut)'}`,
     );
   }
   document.getElementById('readouts').textContent = lines.join('\n');
@@ -483,16 +519,40 @@ function adjustMirror({ press, slider }, presses) {
   onChange('collimation');
 }
 
-/** Move the focus by `notches` focus steps of lambda/8 defocus each. */
+/** Move the focus by `notches` focus steps of lambda/4 defocus each. */
 function nudgeFocus(notches) {
-  slot().defocus += notches * REF_WAVELENGTH / 8 / defocusNm(slot().scope, 1);
+  slot().defocus += notches * REF_WAVELENGTH / 4 / defocusNm(slot().scope, 1);
   onChange('psf');
 }
 
 function buildPanel() {
   const sc = () => slot().scope, ep = () => slot().eyepiece;
 
+  panel.section('Target');
+  const t = state.target;
+  panel.select({ label: 'Object', get: () => t.type, set: v => { t.type = v; state.view.pan = [0, 0]; },
+    options: [{ group: 'Test targets', options: [['star', 'Single star (star test)'], ['double', 'Double star'], ['grid', 'Grid of stars'], ['field', 'Random star field']] },
+      { group: 'Sky objects', options: Object.entries(OBJECTS).map(([k, o]) => [k, o.name]) }] });
+  for (const [k, o] of Object.entries(OBJECTS)) panel.note(o.credit, { visible: () => t.type === k });
+  const vis = type => () => t.type === type;
+  panel.slider({ label: 'Magnitude', kind: 'stars', min: -1, max: 14, step: 0.1, fmt: fmtN(1), get: () => t.starMag, set: v => { t.starMag = v; }, visible: vis('star') });
+  panel.slider({ label: 'B-V colour', kind: 'stars', min: -0.3, max: 2, step: 0.1, fmt: fmtN(1), get: () => t.starBV, set: v => { t.starBV = v; }, visible: vis('star') });
+  panel.slider({ label: 'Separation', kind: 'stars', min: 0.2, max: 30, step: 0.05, fmt: fmtN(2, '"'), get: () => t.doubleSep, set: v => { t.doubleSep = v; }, visible: vis('double'),
+    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u) });
+  panel.slider({ label: 'Mag A', kind: 'stars', min: -1, max: 12, step: 0.1, fmt: fmtN(1), get: () => t.doubleMagA, set: v => { t.doubleMagA = v; }, visible: vis('double') });
+  panel.slider({ label: 'Mag B', kind: 'stars', min: -1, max: 14, step: 0.1, fmt: fmtN(1), get: () => t.doubleMagB, set: v => { t.doubleMagB = v; }, visible: vis('double') });
+  panel.slider({ label: 'Position angle', kind: 'stars', min: 0, max: 360, step: 1, fmt: fmtN(0, '°'), get: () => t.doublePA, set: v => { t.doublePA = v; }, visible: vis('double') });
+  panel.slider({ label: 'Spacing', kind: 'stars', min: 0.1, max: 30, step: 0.1, fmt: fmtN(1, "'"), get: () => t.gridSpacing, set: v => { t.gridSpacing = v; }, visible: vis('grid'),
+    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u) });
+  panel.slider({ label: 'Magnitude', kind: 'stars', min: -1, max: 15, step: 0.1, fmt: fmtN(1), get: () => t.gridMag, set: v => { t.gridMag = v; }, visible: vis('grid') });
+  panel.slider({ label: 'Star density', kind: 'stars', min: 0.2, max: 10, step: 0.1, fmt: fmtN(1, '×'), get: () => t.fieldDensity, set: v => { t.fieldDensity = v; }, visible: vis('field'),
+    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u), title: '1 = average sky, ~5-10 = Milky Way' });
+  panel.buttons([['New random field', () => { t.fieldSeed++; onChange('stars'); }]], { visible: vis('field') });
+  panel.buttons([['Re-center', () => { state.view.pan = [0, 0]; onPan(); }]]);
+
   panel.section('Telescope');
+  panel.select({ label: 'Optics model', get: () => state.view.optics, options: Object.entries(OPTICS).map(([key, model]) => [key, model.label]), set: v => { state.view.optics = v; },
+    title: 'How the image is computed: third-order (Seidel) aberrations, or a ray trace of the telescope\'s geometry. Key M toggles' });
   panel.select({ label: 'Preset', get: () => sc().preset, options: ['custom', ...Object.keys(SCOPE_PRESETS)],
     set: v => { sc().preset = v; if (v !== 'custom') Object.assign(sc(), SCOPE_PRESETS[v]); } });
   const custom = () => { sc().preset = 'custom'; };
@@ -549,8 +609,8 @@ function buildPanel() {
     title: "Focuser position from the collimated telescope's best focus (collimation screws move the mirror and with it the focus)",
     get: () => slot().defocus, set: v => { slot().defocus = v; },
     toSlider: v => Math.cbrt(v / range), fromSlider: u => range * u ** 3 });
-  panel.buttons([['Best focus', () => { slot().defocus = pose().focusShift; onChange('psf'); }],
-    ['Paraxial focus', () => { slot().defocus = pose().focusShift - bestFocusSA(sc()); onChange('psf'); }]]);
+  panel.buttons([['Best focus', () => { slot().defocus = opticsView().focusTargets().best; onChange('psf'); }],
+    ['Paraxial focus', () => { slot().defocus = opticsView().focusTargets().paraxial; onChange('psf'); }]]);
 
   panel.section('Collimation');
   for (const { keys, slider } of MIRROR_ADJUSTMENTS) panel.slider({ ...slider, kind: 'collimation',
@@ -564,28 +624,6 @@ function buildPanel() {
     ['Badly off', () => { Object.assign(col(), randomMisalignment(1)); onChange('collimation'); }],
   ]);
   panel.note('Use the Cheshire view to center the secondary and primary reflections, then refine on a defocused star at high power.');
-
-  panel.section('Target');
-  const t = state.target;
-  panel.select({ label: 'Object', get: () => t.type, set: v => { t.type = v; state.view.pan = [0, 0]; },
-    options: [{ group: 'Test targets', options: [['star', 'Single star (star test)'], ['double', 'Double star'], ['grid', 'Grid of stars'], ['field', 'Random star field']] },
-      { group: 'Sky objects', options: Object.entries(OBJECTS).map(([k, o]) => [k, o.name]) }] });
-  for (const [k, o] of Object.entries(OBJECTS)) panel.note(o.credit, { visible: () => t.type === k });
-  const vis = type => () => t.type === type;
-  panel.slider({ label: 'Magnitude', kind: 'stars', min: -1, max: 14, step: 0.1, fmt: fmtN(1), get: () => t.starMag, set: v => { t.starMag = v; }, visible: vis('star') });
-  panel.slider({ label: 'B-V colour', kind: 'stars', min: -0.3, max: 2, step: 0.1, fmt: fmtN(1), get: () => t.starBV, set: v => { t.starBV = v; }, visible: vis('star') });
-  panel.slider({ label: 'Separation', kind: 'stars', min: 0.2, max: 30, step: 0.05, fmt: fmtN(2, '"'), get: () => t.doubleSep, set: v => { t.doubleSep = v; }, visible: vis('double'),
-    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u) });
-  panel.slider({ label: 'Mag A', kind: 'stars', min: -1, max: 12, step: 0.1, fmt: fmtN(1), get: () => t.doubleMagA, set: v => { t.doubleMagA = v; }, visible: vis('double') });
-  panel.slider({ label: 'Mag B', kind: 'stars', min: -1, max: 14, step: 0.1, fmt: fmtN(1), get: () => t.doubleMagB, set: v => { t.doubleMagB = v; }, visible: vis('double') });
-  panel.slider({ label: 'Position angle', kind: 'stars', min: 0, max: 360, step: 1, fmt: fmtN(0, '°'), get: () => t.doublePA, set: v => { t.doublePA = v; }, visible: vis('double') });
-  panel.slider({ label: 'Spacing', kind: 'stars', min: 0.1, max: 30, step: 0.1, fmt: fmtN(1, "'"), get: () => t.gridSpacing, set: v => { t.gridSpacing = v; }, visible: vis('grid'),
-    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u) });
-  panel.slider({ label: 'Magnitude', kind: 'stars', min: -1, max: 15, step: 0.1, fmt: fmtN(1), get: () => t.gridMag, set: v => { t.gridMag = v; }, visible: vis('grid') });
-  panel.slider({ label: 'Star density', kind: 'stars', min: 0.2, max: 10, step: 0.1, fmt: fmtN(1, '×'), get: () => t.fieldDensity, set: v => { t.fieldDensity = v; }, visible: vis('field'),
-    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u), title: '1 = average sky, ~5-10 = Milky Way' });
-  panel.buttons([['New random field', () => { t.fieldSeed++; onChange('stars'); }]], { visible: vis('field') });
-  panel.buttons([['Re-center', () => { state.view.pan = [0, 0]; onPan(); }]]);
 
   panel.section('Sky & seeing');
   const sky = state.sky;
@@ -630,6 +668,7 @@ function setupInteraction() {
   const count = e => (e.shiftKey ? 10 : 1); // Shift: coarse
   // Keys by physical position (e.code), so Shift does not change them.
   const keyActions = new Map([['Digit1', () => setActive('A')], ['Digit2', () => setActive('B')],
+    ['KeyM', () => { const keys = Object.keys(OPTICS); state.view.optics = keys[(keys.indexOf(state.view.optics) + 1) % keys.length]; onChange('psf'); }],
     ['BracketLeft', k => nudgeFocus(-k)], ['BracketRight', k => nudgeFocus(k)],
     ...MIRROR_ADJUSTMENTS.flatMap(a => [[`Key${a.keys[0]}`, k => adjustMirror(a, k)], [`Key${a.keys[1]}`, k => adjustMirror(a, -k)]])]);
   window.addEventListener('keydown', e => {

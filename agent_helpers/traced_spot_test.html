@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// End-to-end check of the ray-traced model's frame and scale: the defocused PSF (traced pupil
+// function -> FFT) against the geometric spot diagram of the same traced rays on the observing
+// plane, which involves no wavefront sign or transform convention. For each case: centroids
+// (px from the tile centre) and correlation of the two images binned 3 x 3, also with the spot
+// diagram rotated by 180° (which a frame error would favour).
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { TracedPupils } from '../js/gl/pupil_traced.js';
+import { spectralWeights, derived } from '../js/optics.js';
+import { defaultState, opticsState } from '../js/state.js';
+import { mirrorPose, focalPoint } from '../js/collimation.js';
+import { traceField, spotDiagram, focuserZero } from '../js/raytrace.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const traced = new TracedPupils(ctx);
+const lambdas = [550, 550], { weights } = spectralWeights(lambdas);
+const out = [];
+for (const [label, mirror, primary, secondary, dz] of [
+  ['parabola, screw A +2, 0.8 mm inside', 'parabola', [2, 0, 0], [0, 0, 0], -0.8],
+  ['parabola, screw A +2, 0.8 mm beyond', 'parabola', [2, 0, 0], [0, 0, 0], 0.8],
+  ['sphere, screw A +1, 0.8 mm inside', 'sphere', [1, 0, 0], [0, 0, 0], -0.8],
+  ['sphere, screw A +1, 0.8 mm beyond', 'sphere', [1, 0, 0], [0, 0, 0], 0.8],
+  ['parabola, secondary tilt A +0.5, 0.8 mm inside', 'parabola', [0, 0, 0], [0.5, 0, 0], -0.8],
+  ['parabola, secondary tilt A +0.5, 0.8 mm beyond', 'parabola', [0, 0, 0], [0.5, 0, 0], 0.8],
+]) {
+  const state = defaultState(), s = state.slots.A;
+  Object.assign(s.scope, { mirror, F: 650 });
+  Object.assign(s.collimation, { primary, secondary });
+  s.defocus = dz;
+  const o = opticsState(state), d = derived(o.scope, o.eyepiece, o.observer), pose = mirrorPose(o.scope, o.collimation);
+  const view = traced.view({ o, d, pose });
+  const tile = view.tiles([[0, 0]])[0];
+  const N = o.scope.F / o.scope.D, p = Math.abs(dz) / (2 * N) / o.scope.F / 30; // disc radius ~30 px
+  const plan = planPSF({ D: o.scope.D, pixelRad: p, lambdas, weights, slopeNm: tile.slopeNm, pupil: view.pupil, Tmax: 256, level: Infinity });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, tile.field(), dest);
+  const px = ctx.readFloat(dest), T = plan.T, B = 3, nb = Math.floor(T / B);
+  const psf = new Float64Array(nb * nb), spot = new Float64Array(nb * nb), spot180 = new Float64Array(nb * nb);
+  let s0 = 0, sx = 0, sy = 0;
+  for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
+    const v = px[4 * (y * T + x) + 1];
+    s0 += v; sx += v * (x - T / 2); sy += v * (y - T / 2);
+    const bx = Math.floor(x / B), by = Math.floor(y / B);
+    if (bx < nb && by < nb) psf[by * nb + bx] += v;
+  }
+  // Geometric spots, traced with the same pointing as the model.
+  const ref = focuserZero(o.scope, pose);
+  const sp = spotDiagram(traceField(o.scope, pose, [0, 0], ref), pose, focalPoint(pose, [0, 0], ref + dz));
+  let gx = 0, gy = 0;
+  for (const [u, w] of sp) {
+    const x = u / o.scope.F / p + T / 2, y = w / o.scope.F / p + T / 2;
+    gx += x - T / 2; gy += y - T / 2;
+    const add = (arr, X, Y) => { const bx = Math.floor(X / B), by = Math.floor(Y / B); if (bx >= 0 && by >= 0 && bx < nb && by < nb) arr[by * nb + bx]++; };
+    add(spot, x, y); add(spot180, T - x, T - y);
+  }
+  const corr = (a, b) => {
+    const ma = a.reduce((s, v) => s + v, 0) / a.length, mb = b.reduce((s, v) => s + v, 0) / b.length;
+    let ab = 0, aa = 0, bb = 0;
+    a.forEach((v, i) => { ab += (v - ma) * (b[i] - mb); aa += (v - ma) ** 2; bb += (b[i] - mb) ** 2; });
+    return ab / Math.sqrt(aa * bb);
+  };
+  out.push(`${label}: PSF centroid (${(sx / s0).toFixed(2)}, ${(sy / s0).toFixed(2)}) px, spots (${(gx / sp.length).toFixed(2)}, ${(gy / sp.length).toFixed(2)}) px; ` +
+    `correlation ${corr(psf, spot).toFixed(3)} (spots rotated 180°: ${corr(psf, spot180).toFixed(3)}); K ${plan.K} T ${T}`);
+  ctx.deleteTarget(dest);
+}
+window.RESULT = out.join('\n');
+</script></body></html>

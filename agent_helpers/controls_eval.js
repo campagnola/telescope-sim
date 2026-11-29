@@ -9,7 +9,7 @@
   const readout = label => row(label).querySelector('input.value').value;
   st.target.type = 'double'; SIM.update('stars');
   const checks = [['Separation', () => st.target.doubleSep, 'double'], ['Spacing', () => st.target.gridSpacing, 'grid'], ['Star density', () => st.target.fieldDensity, 'field'],
-    ['Zoom', () => st.view.zoom], ['Brightness', () => st.view.brightness], ['From best focus', () => st.slots[st.active].defocus]];
+    ['Zoom', () => st.view.zoom], ['Brightness', () => st.view.brightness], ['Focuser', () => st.slots[st.active].defocus]];
   for (const [label, get, tt] of checks) {
     if (tt) { st.target.type = tt; SIM.update('stars'); }
     const range = row(label).querySelector('input[type=range]');
@@ -22,13 +22,13 @@
     out.push(`${label}: default ${def} min ${lo} max ${hi} default-hit ${hits} positions; readout at max '${readout(label)}'`);
     type(label, String(def));
   }
-  out.push('typed focus "250" -> ' + type('From best focus', '250') + ' stored ' + st.slots[st.active].defocus);
-  out.push('typed focus "-9999 µm" -> ' + type('From best focus', '-9999 µm') + ' stored ' + st.slots[st.active].defocus);
-  out.push('typed focus "abc" -> ' + type('From best focus', 'abc') + ' stored ' + st.slots[st.active].defocus);
+  out.push('typed focus "250" -> ' + type('Focuser', '250') + ' stored ' + st.slots[st.active].defocus);
+  out.push('typed focus "-9999 µm" -> ' + type('Focuser', '-9999 µm') + ' stored ' + st.slots[st.active].defocus);
+  out.push('typed focus "abc" -> ' + type('Focuser', 'abc') + ' stored ' + st.slots[st.active].defocus);
   out.push('typed zoom "3.3x" -> ' + type('Zoom', '3.3x') + ' stored ' + st.view.zoom);
   out.push('typed aperture "203 mm" -> ' + type('Aperture', '203 mm') + ' stored ' + st.slots[st.active].scope.D);
   out.push('typed screw A "+0.5" -> ' + type('Primary screw A (top)', '+0.5') + ' stored ' + st.slots[st.active].collimation.primary[0]);
-  type('From best focus', '0'); type('Zoom', '1'); type('Aperture', '150');
+  type('Focuser', '0'); type('Zoom', '1'); type('Aperture', '150');
   // Keyboard
   const key = (code, opts = {}, target = window) => target.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, ...opts }));
   const c = () => st.slots[st.active].collimation;
@@ -46,7 +46,7 @@
   key('BracketLeft', { shiftKey: true }); const f2 = st.slots[st.active].defocus;
   const cv = document.getElementById('view');
   cv.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, cancelable: true })); const f3 = st.slots[st.active].defocus;
-  out.push(`focus: ] ${(f1 - f0) * 1000} µm, Shift+[ ${(f2 - f1) * 1000} µm, wheel up ${(f3 - f2) * 1000} µm; focus readout '${readout('From best focus')}'`);
+  out.push(`focus: ] ${(f1 - f0) * 1000} µm, Shift+[ ${(f2 - f1) * 1000} µm, wheel up ${(f3 - f2) * 1000} µm; focus readout '${readout('Focuser')}'`);
   st.slots[st.active].defocus = 0; SIM.update('psf');
   key('Digit2'); const a2 = st.active; key('Digit1'); const a1 = st.active; key('KeyB');
   out.push(`keys 2,1 -> ${a2},${a1}; KeyB moved nothing? active ${st.active}`);

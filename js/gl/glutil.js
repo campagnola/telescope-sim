@@ -98,6 +98,7 @@ export class GLContext {
     const formats = {
       RGBA32F: [gl.RGBA32F, gl.RGBA, gl.FLOAT],
       RGBA16F: [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT],
+      RG32F: [gl.RG32F, gl.RG, gl.FLOAT],
       R32F: [gl.R32F, gl.RED, gl.FLOAT],
       RGBA8: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
     };

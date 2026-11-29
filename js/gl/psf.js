@@ -9,69 +9,40 @@ import { GLSL_HEADER } from './glutil.js';
 import { fftSizes } from './fft.js';
 import { WAVELENGTHS, REF_WAVELENGTH } from '../optics.js';
 
-const WAVEFRONT_GLSL = `
-uniform float u_w020, u_w040;
-uniform vec2 u_coma, u_astig, u_tref, u_tilt, u_edge;
-uniform vec3 u_zone;
-float wave(vec2 p) {
-  float r2 = dot(p, p), rho = sqrt(r2);
-  float t = max(0.0, (rho - u_edge.y) / (1.0 - u_edge.y));
-  float zr = (rho - u_zone.y) / u_zone.z;
-  return u_w020 * r2 + u_w040 * r2 * r2
-    + r2 * dot(p, u_coma)
-    + u_astig.x * (p.x * p.x - p.y * p.y) + u_astig.y * 2.0 * p.x * p.y
-    + u_tref.x * (p.x * p.x * p.x - 3.0 * p.x * p.y * p.y) + u_tref.y * (3.0 * p.x * p.x * p.y - p.y * p.y * p.y)
-    + u_zone.x * exp(-zr * zr)
-    + u_edge.x * t * t
-    + dot(p, u_tilt);
-}`;
+export const MAX_TILE = 512; // largest PSF tile (px)
 
-const PUPIL_FS = GLSL_HEADER + WAVEFRONT_GLSL + `
+// Pupil field of the two wavelengths of a pair on the K x K transform grid. An optics model
+// supplies the GLSL between prelude and main:
+//   float amplitude(vec2 p, float dx)  clear fraction of the pupil sample of width dx at p
+//   float wave(vec2 p)                 wavefront (nm) at p
+// p is the pupil position normalized to the aperture radius. The transform sends the light at p
+// toward image direction +grad wave(p), in the image's axes (x right, y up).
+const PUPIL_PRELUDE = `
 uniform int u_K;
 uniform vec2 u_dxn;      // normalized pupil sample spacing for the two wavelengths
 uniform vec2 u_lambda;   // nm
 uniform float u_shift;   // PSF shift in fine pixels (centers even-sized bins)
-uniform float u_outer, u_inner;
-uniform vec2 u_shadow, u_hub; // centers of the secondary's shadow and of the vanes
-uniform int u_vanes;
-uniform float u_vaneHW, u_vaneAngle;
-uniform sampler2D u_vig;  // vignetting by the secondary over pupil coords [-1, 1]^2
 out vec4 o;
 
 float cover(float d, float dx) { return clamp(d / dx + 0.5, 0.0, 1.0); }
+// Fraction of the pupil sample [perp - dx/2, perp + dx/2] across a strip of half width hw.
+float stripCover(float perp, float hw, float dx) { return max(0.0, min(perp + 0.5 * dx, hw) - max(perp - 0.5 * dx, -hw)) / dx; }
+`;
 
-float amplitude(vec2 p, float dx) {
-  float r = length(p);
-  float a = cover(u_outer - r, dx) * cover(length(p - u_shadow) - u_inner, dx);
-  if (a == 0.0) return 0.0;
-  a *= texture(u_vig, p * 0.5 + 0.5).r;
-  for (int k = 0; k < 8; k++) {
-    if (k >= u_vanes) break;
-    float ang = u_vaneAngle + 6.283185307 * float(k) / float(u_vanes);
-    vec2 dir = vec2(cos(ang), sin(ang));
-    vec2 q = p - u_hub;
-    float perp = abs(q.x * dir.y - q.y * dir.x);
-    float cov = max(0.0, min(perp + 0.5 * dx, u_vaneHW) - max(perp - 0.5 * dx, -u_vaneHW)) / dx;
-    cov *= cover(dot(q, dir), dx); // each vane is a ray from the hub
-    a *= 1.0 - clamp(cov, 0.0, 1.0);
-  }
-  return a;
-}
-
+const PUPIL_MAIN = `
 void main() {
   ivec2 ij = ivec2(gl_FragCoord.xy);
   vec2 sidx = vec2(ij.x < u_K / 2 ? ij.x : ij.x - u_K, ij.y < u_K / 2 ? ij.y : ij.y - u_K);
   float shiftPh = 6.283185307 * u_shift * (sidx.x + sidx.y) / float(u_K);
   vec2 p1 = sidx * u_dxn.x, p2 = sidx * u_dxn.y;
-  // The pupil's features (shadows, vignetting) are given in the view's axes. The wavefront's
-  // axes are those rotated by 180°: the transform sends pupil point p toward image direction
-  // +grad W, whereas rays cross at focus (inside focus, the image of a pupil feature is on its
-  // side of the view).
-  float a1 = amplitude(-p1, u_dxn.x), a2 = amplitude(-p2, u_dxn.y);
+  float a1 = amplitude(p1, u_dxn.x), a2 = amplitude(p2, u_dxn.y);
   float ph1 = a1 > 0.0 ? 6.283185307 * wave(p1) / u_lambda.x + shiftPh : 0.0;
   float ph2 = a2 > 0.0 ? 6.283185307 * wave(p2) / u_lambda.y + shiftPh : 0.0;
   o = vec4(a1 * cos(ph1), a1 * sin(ph1), a2 * cos(ph2), a2 * sin(ph2));
 }`;
+
+/** The pupil-field program of an optics model, from its amplitude() and wave() GLSL. */
+export function pupilProgram(ctx, modelGLSL) { return ctx.program(GLSL_HEADER + PUPIL_PRELUDE + modelGLSL + PUPIL_MAIN); }
 
 const BIN_FS = GLSL_HEADER + `
 uniform sampler2D u_F;   // transformed fields of one wavelength pair
@@ -99,10 +70,46 @@ void main() {
 }`;
 
 /**
- * Choose FFT size K, binning factor s and tile size T.
- *  D: aperture (mm); pixelRad: display pixel (rad); slopeNm: max |dW/drho| (nm).
+ * Far-field diffraction wings of the in-focus pupil per display pixel, as a fraction of a star's
+ * light, at the longest wavelength (the widest wings); agent_helpers/psf_wings_test.html checks
+ * them against a large transform. For pixels of P lambda/D at rho lambda/D (D the aperture within
+ * the eye pupil): the rings' maxima, twice their mean P^2 / ((1 - e) pi^3 rho^3) for central
+ * obstruction e, and along each spike n (A_v / A) (w / D) P sinc^2(rho w / D) from the n vanes
+ * (area A_v, width w, length L) across it, times min(1, P L / D) for pixels narrower than the spike.
  */
-export function planPSF({ D, pixelRad, lambdas, weights, slopeNm, pupil, Tmax = 512, Kmin = 128, Kmax = 2048 }) {
+function wingModel(pupil, diffPx) {
+  const ld = diffPx / pupil.outer; // lambda / D (px)
+  const e = pupil.inner / pupil.outer, wD = pupil.vaneHW / pupil.outer, P = 1 / ld;
+  const vaneFraction = 2 * pupil.vaneHW / (Math.PI * (pupil.outer + pupil.inner)); // A_v / A
+  const perSpike = pupil.vanes % 2 === 0 ? 2 : 1; // opposite vanes share a spike
+  const across = Math.min(1, P * (1 - e) / 2); // P L / D
+  return { ld, ring: 2 * P * P / ((1 - e) * Math.PI ** 3), spike: pupil.vanes ? perSpike * vaneFraction * wD * P * across : 0, wD };
+}
+
+/**
+ * Radius (display px) beyond which a PSF's wings stay below `level` (fraction of the star's light
+ * per pixel), with sinc^2 bounded by min(1, 1 / (pi x)^2); 0 for an infinite level.
+ */
+function wingRadius(wings, level) {
+  const rings = Math.cbrt(wings.ring / level);
+  const spikes = wings.spike > level ? Math.sqrt(wings.spike / level) / Math.PI / wings.wD : 0;
+  return Math.max(rings, spikes) * wings.ld;
+}
+
+/**
+ * Radius (display px) of the tile region a star needs: the geometric blur and diffraction core,
+ * and the wings above `level` (fraction of its light per pixel below which it is invisible).
+ */
+export function psfRadius(plan, level) {
+  return Math.min(plan.T / 2, 1.2 * plan.blurPx + Math.max(3 * plan.diffPx, wingRadius(plan.wings, level)));
+}
+
+/**
+ * Choose FFT size K, binning factor s and tile size T.
+ *  D: aperture (mm); pixelRad: display pixel (rad); slopeNm: max |dW/drho| (nm); level: the
+ *  wings the tile must hold, as for psfRadius (for the scene's brightest star; Infinity for none).
+ */
+export function planPSF({ D, pixelRad, lambdas, weights, slopeNm, pupil, level, Tmax = MAX_TILE, Kmin = 128, Kmax = 2048 }) {
   const Dnm = D * 1e6;
   const lmin = Math.min(...lambdas);
   // Fine samples per display pixel. One per lambda/D keeps the pupil inside the FFT grid and,
@@ -118,9 +125,14 @@ export function planPSF({ D, pixelRad, lambdas, weights, slopeNm, pupil, Tmax = 
   const blurPx = slopeNm * 1e-6 / (D / 2) / pixelRad;
   const diffPx = Math.max(...lambdas) * 1e-9 / (D * 1e-3) / pixelRad; // lambda/D in pixels
   const Tneeded = 2 * Math.ceil(1.2 * blurPx + 3 * diffPx + Math.min(8, Math.max(3, 30 * diffPx)));
+  // ... and the wings of the brightest star down to its visibility level, which the transform's
+  // field (the tile) must also hold: light beyond it wraps around into the tile.
+  const wings = wingModel(pupil, diffPx);
+  const Twings = 2 * Math.ceil(1.2 * blurPx + wingRadius(wings, level));
   const wrapPx = Mneeded / pixelDiff; // FFT field (display px) that avoids wrap-around
   const sizes = fftSizes(Kmin, Kmax);
-  const K = sizes.find(n => n / s >= Math.max(wrapPx, Math.min(Tneeded, Tmax))) ?? Kmax;
+  const Tcap = Math.min(Tmax, 2 * Math.floor(Kmax / s / 2));
+  const K = sizes.find(n => n / s >= Math.max(wrapPx, Math.min(Math.max(Tneeded, Twings), Tcap))) ?? Kmax;
   const T = Math.min(Tmax, 2 * Math.floor(K / s / 2));
   const dxn = lambdas.map(l => 2 * l * s / (Dnm * K * pixelRad));
   // Clear-aperture area in units of (D/2)^2, then in samples, for energy normalization.
@@ -130,7 +142,8 @@ export function planPSF({ D, pixelRad, lambdas, weights, slopeNm, pupil, Tmax = 
   lambdas.forEach((_, k) => { for (let c = 0; c < 3; c++) w[3 * k + c] = weights[k][c] * norm[k]; });
   return { K, s, T, lambdas, pairs: Math.ceil(lambdas.length / 2), dxn, w, shift: s % 2 ? 0 : -0.5,
     sampled: K / s >= wrapPx && T >= Tneeded, // no wrap-around and no clipping
-    coreR: blurPx + 1.22 * diffPx }; // radius (px) holding nearly all of the PSF's light
+    wingsHeld: T >= Twings, // the brightest star's visible wings fit in the tile
+    blurPx, diffPx, wings };
 }
 
 /**
@@ -142,16 +155,10 @@ export function psfWavelengths(D, pixelRad) {
   return WAVELENGTHS[D * 1e6 * pixelRad / REF_WAVELENGTH >= 8 ? 'sparse' : 'full'];
 }
 
-export function wavefrontUniforms(wf) {
-  return { u_w020: wf.w020, u_w040: wf.w040, u_coma: wf.coma, u_astig: wf.astig, u_tref: wf.tref,
-    u_tilt: wf.tilt, u_zone: wf.zone, u_edge: wf.edge };
-}
-
 export class PSFEngine {
   constructor(ctx, fft) {
     this.ctx = ctx;
     this.fft = fft;
-    this.pupilProg = ctx.program(PUPIL_FS);
     this.binProg = ctx.program(BIN_FS);
     this.buffer = null; // K x K field of the current wavelength pair
   }
@@ -164,17 +171,18 @@ export class PSFEngine {
     return this.buffer;
   }
 
-  /** Add wavelength pair k of a PSF tile into `dest` at tile origin [x0, y0]; pair 0 overwrites. */
-  computePair(plan, pupil, wf, k, dest, origin) {
+  /**
+   * Add wavelength pair k of a PSF tile into `dest` at tile origin [x0, y0]; pair 0 overwrites.
+   * field: { prog, uniforms }, the optics model's pupil-field program (see pupilProgram).
+   */
+  computePair(plan, field, k, dest, origin) {
     const { K } = plan, gl = this.ctx.gl;
     const buf = this.bufferFor(K);
     // An odd last wavelength is paired with itself; its zero weight in plan.w drops the copy.
     const i1 = 2 * k, i2 = Math.min(2 * k + 1, plan.lambdas.length - 1);
-    this.ctx.run(this.pupilProg, buf, {
-      ...wavefrontUniforms(wf),
-      u_K: K, u_dxn: [plan.dxn[i1], plan.dxn[i2]], u_lambda: [plan.lambdas[i1], plan.lambdas[i2]],
-      u_shift: plan.shift, u_outer: pupil.outer, u_inner: pupil.inner, u_shadow: pupil.shadow, u_hub: pupil.hub, u_vanes: pupil.vanes,
-      u_vaneHW: pupil.vaneHW, u_vaneAngle: pupil.vaneAngle, u_vig: pupil.vignetting,
+    this.ctx.run(field.prog, buf, {
+      ...field.uniforms,
+      u_K: K, u_dxn: [plan.dxn[i1], plan.dxn[i2]], u_lambda: [plan.lambdas[i1], plan.lambdas[i2]], u_shift: plan.shift,
     });
     this.fft.transform(buf.tex, buf, K);
     if (k > 0) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); }
@@ -185,7 +193,7 @@ export class PSFEngine {
   }
 
   /** Compute one PSF tile into `dest` at tile origin [x0, y0]. */
-  compute(plan, pupil, wf, dest, origin = [0, 0]) {
-    for (let k = 0; k < plan.pairs; k++) this.computePair(plan, pupil, wf, k, dest, origin);
+  compute(plan, field, dest, origin = [0, 0]) {
+    for (let k = 0; k < plan.pairs; k++) this.computePair(plan, field, k, dest, origin);
   }
 }

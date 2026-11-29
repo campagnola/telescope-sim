@@ -92,7 +92,7 @@ export function defaultState() {
     },
     sky: { sqm: 21.0, seeing: 2.0, seeingMode: 'animated', variability: 0.25, transparency: 0.2 },
     observer: { pupil: 6, skill: 'average' },
-    view: { zoom: 1, pan: [0, 0], renderSize: 'auto', brightness: 1, tool: 'eyepiece', laserError: 0 },
+    view: { zoom: 1, pan: [0, 0], renderSize: 'auto', brightness: 1, tool: 'eyepiece', laserError: 0, optics: 'traced' },
   };
 }
 
@@ -100,7 +100,7 @@ export function defaultState() {
 export function opticsState(state, slot = state.active) {
   const s = state.slots[slot];
   const focus = bestFocusSA(s.scope) + s.defocus - mirrorPose(s.scope, s.collimation).focusShift;
-  return { scope: s.scope, eyepiece: s.eyepiece, focus, collimation: s.collimation, observer: state.observer, sky: state.sky };
+  return { scope: s.scope, eyepiece: s.eyepiece, focus, defocus: s.defocus, collimation: s.collimation, observer: state.observer, sky: state.sky };
 }
 
 export function getPath(obj, path) { return path.split('.').reduce((o, k) => o[k], obj); }

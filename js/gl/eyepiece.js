@@ -5,22 +5,25 @@
 //      for every star).
 //   2. Image job, in units spread over frames, in a W x W window of the image: a compact group
 //      of stars' light, or else the image plus a margin that keeps the convolutions' wrap-around
-//      out of the image.
-//      a. Stars are splatted with additive blending into the float window, each using the PSF
-//         interpolated between its four nearest atlas tiles; the window's spectrum (packed
-//         R+iG, B) is kept.
+//      out of the image. It works in display levels (display.js): eyepiece luminance times the
+//      display gain.
+//      a. Stars, each with its own display gain, are splatted with additive blending into the
+//         float window, each using the PSF interpolated between its four nearest atlas tiles;
+//         the window's spectrum (packed R+iG, B) is kept.
 //      b. An extended object (image or cluster glow) is resampled into the window and convolved
 //         with the PSF in the frequency domain, one atlas tile per unit: the spectrum of the
-//         object weighted by the tile's interpolation weight, times the tile's spectrum, is
-//         added to the kept spectrum.
+//         object weighted by the tile's interpolation weight, times the tile's spectrum and the
+//         display gain at each frequency, is added to the kept spectrum.
 //      c. The spectrum times the atmospheric MTF, inverse transformed, gives one or two seeing
 //         images (better / worse moments of seeing), which replace the displayed ones.
-//   3. Per frame: composite only — blend the seeing images, shift by the image motion, apply
-//      field stop, sky background and perceptual tone mapping.
+//   3. Per frame: composite only — blend the seeing images, shift by the image motion, add the
+//      adaptation level and sky, compress into the display's range and apply the field stop.
 import { GLSL_HEADER } from './glutil.js';
 import { FFT } from './fft.js';
-import { PSFEngine } from './psf.js';
+import { PSFEngine, MAX_TILE } from './psf.js';
 import { LRU } from '../lru.js';
+import { MAX_POOLS } from '../display.js';
+
 
 // PSF tile lookup with the outer 12% of the tile tapered so its truncation edge is not visible.
 const TILE_GLSL = `
@@ -55,6 +58,35 @@ void unpackRGB(sampler2D S, ivec2 k, int n, out vec2 FR, out vec2 FG, out vec2 F
 vec4 packRGB(vec2 FR, vec2 FG, vec2 FB) { return vec4(FR.x - FG.y, FR.y + FG.x, FB); }
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }`;
 
+// Display gain of a feature whose mean in pool k is resp[k] times its amplitude (display.js
+// featureGain; pool uniforms from poolUniforms).
+const GAIN_GLSL = `
+uniform int u_pools;
+uniform float u_poolSide[${MAX_POOLS}], u_poolObs[${MAX_POOLS}], u_poolView[${MAX_POOLS}]; // px; thresholds
+uniform float u_poolScale, u_poolDC, u_poolDay, u_poolDayGain;
+float featureGain(float resp[${MAX_POOLS}]) {
+  float g = 0.0, v = 0.0;
+  for (int k = 0; k < ${MAX_POOLS}; k++) {
+    if (k >= u_pools) break;
+    g = max(g, abs(resp[k]) / u_poolObs[k]);
+    v = max(v, abs(resp[k]) / u_poolView[k]);
+  }
+  return pow(min(u_poolDC, u_poolScale * g / v), 1.0 - u_poolDay) * pow(u_poolDayGain, u_poolDay);
+}`;
+
+// Colour saturation of light of luminance L (cd/m^2): rod vision is colour blind.
+const SATURATION_GLSL = `
+float saturation(float L) {
+  float x = clamp((log(max(L, 1e-12)) / log(10.0) + 2.5) / 3.0, 0.0, 1.0);
+  return x * x * (3.0 - 2.0 * x);
+}`;
+
+/** Uniforms of GAIN_GLSL for display.js pools. */
+function poolUniforms(pools) {
+  return { u_pools: pools.side.length, u_poolSide: pools.side, u_poolObs: pools.obs, u_poolView: pools.view,
+    u_poolScale: pools.scale, u_poolDC: pools.dc, u_poolDay: pools.day, u_poolDayGain: pools.dayGain };
+}
+
 const SPLAT_VS = `#version 300 es
 in vec2 a_corner;
 in vec2 a_pos;
@@ -65,22 +97,29 @@ uniform vec2 u_size;     // window size (px)
 uniform vec2 u_origin;   // window origin in the image (px)
 uniform int u_G;
 uniform float u_gridStep;
+uniform sampler2D u_starGain; // per atlas tile entry: (display gain, energy fraction of the brightest pixel)
+uniform float u_bgLum;   // sky luminance in the eyepiece (cd/m^2)
 flat out vec2 v_star;
 flat out vec3 v_rgb;
 flat out ivec2 v_tile;
 flat out vec2 v_w;
+${SATURATION_GLSL}
+vec2 tileGain(ivec2 t) { return texelFetch(u_starGain, ivec2(t.x * u_G + t.y, 0), 0).rg; }
 void main() {
   vec2 p = a_pos - u_origin + a_corner * a_radius;
   gl_Position = vec4(p / u_size * 2.0 - 1.0, 0.0, 1.0);
   v_star = a_pos - u_origin;
-  v_rgb = a_color * a_flux;
-  if (u_G == 1) { v_tile = ivec2(0); v_w = vec2(0.0); }
+  vec2 gp;
+  if (u_G == 1) { v_tile = ivec2(0); v_w = vec2(0.0); gp = tileGain(ivec2(0)); }
   else {
     vec2 g = clamp(a_pos / u_gridStep, vec2(0.0), vec2(float(u_G - 1)));
     vec2 g0 = min(floor(g), vec2(float(u_G - 2)));
     v_tile = ivec2(g0);
     v_w = g - g0;
+    gp = mix(mix(tileGain(v_tile), tileGain(v_tile + ivec2(1, 0)), v_w.x),
+             mix(tileGain(v_tile + ivec2(0, 1)), tileGain(v_tile + ivec2(1, 1)), v_w.x), v_w.y);
   }
+  v_rgb = a_flux * gp.x * mix(vec3(1.0), a_color, saturation(a_flux * gp.y + u_bgLum));
 }`;
 
 const SPLAT_FS = GLSL_HEADER + TILE_GLSL + `
@@ -105,10 +144,11 @@ uniform sampler2D u_src;
 out vec4 o;
 void main() { vec3 c = texelFetch(u_src, ivec2(gl_FragCoord.xy), 0).rgb; o = vec4(c.r, c.g, c.b, 0.0); }`;
 
-// Extended source resampled into the window of the N x N image, packed for the FFT: luminance (the source's
-// mean over the pixel's footprint times u_gain), times the interpolation weight of atlas tile
-// u_tile when the atlas has several tiles (the same bilinear weights the star splats use).
-const RESAMPLE_FS = GLSL_HEADER + `
+// Extended source resampled into the window of the N x N image, packed for the FFT: luminance (the
+// source's mean over the pixel's footprint times u_gain), its colour faded as faint light's is,
+// times the interpolation weight of atlas tile u_tile when the atlas has several tiles (the same
+// bilinear weights the star splats use).
+const RESAMPLE_FS = GLSL_HEADER + SATURATION_GLSL + `
 uniform sampler2D u_src;
 uniform int u_kind;          // 0: image texture, 1: King profile
 uniform int u_mono;          // single-channel texture
@@ -120,6 +160,7 @@ uniform vec2 u_pan;          // sky position of the image center (arcsec)
 uniform int u_N;
 uniform vec2 u_origin;       // window origin in the image (px)
 uniform vec3 u_gain;         // eyepiece luminance per unit source value, per channel
+uniform float u_bgLum;       // sky luminance in the eyepiece (cd/m^2)
 uniform int u_taps;          // footprint samples per axis
 uniform float u_lod;
 uniform int u_G;
@@ -151,6 +192,8 @@ void main() {
     }
   }
   v *= u_gain / float(u_taps * u_taps);
+  float lum = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  v = mix(vec3(lum), v, saturation(lum + u_bgLum));
   if (u_G > 1) {
     vec2 g = clamp(px / u_gridStep, vec2(0.0), vec2(float(u_G - 1))) - vec2(u_tile);
     v *= max(0.0, 1.0 - abs(g.x)) * max(0.0, 1.0 - abs(g.y));
@@ -171,17 +214,86 @@ void main() {
   o = vec4(v.r, v.g, v.b, 0.0);
 }`;
 
-// Per-channel product of two packed spectra (convolution of the images).
-const MULTIPLY_FS = GLSL_HEADER + SPECTRUM_GLSL + `
+// Per-channel product of two packed spectra (convolution of the images), times the display gain
+// of extended light at each frequency (display.js extendedGain).
+const MULTIPLY_FS = GLSL_HEADER + SPECTRUM_GLSL + GAIN_GLSL + `
 uniform sampler2D u_A, u_B;
 uniform int u_N;
 out vec4 o;
+float sinc(float x) { return x == 0.0 ? 1.0 : sin(x) / x; }
 void main() {
   ivec2 k = ivec2(gl_FragCoord.xy);
   vec2 aR, aG, aB, bR, bG, bB;
   unpackRGB(u_A, k, u_N, aR, aG, aB);
   unpackRGB(u_B, k, u_N, bR, bG, bB);
-  o = packRGB(cmul(aR, bR), cmul(aG, bG), cmul(aB, bB));
+  vec2 f = vec2(k.x < u_N / 2 ? k.x : k.x - u_N, k.y < u_N / 2 ? k.y : k.y - u_N) / float(u_N);
+  float resp[${MAX_POOLS}]; // a sinusoid's mean over each pool
+  for (int p = 0; p < ${MAX_POOLS}; p++) resp[p] = sinc(3.14159265 * f.x * u_poolSide[p]) * sinc(3.14159265 * f.y * u_poolSide[p]);
+  o = packRGB(cmul(aR, bR), cmul(aG, bG), cmul(aB, bB)) * featureGain(resp);
+}`;
+
+// The long-exposure Kolmogorov seeing profile as a mixture of Gaussians: [weight, sigma / FWHM]
+// (encircled energy within 0.3% from 0.1 to 10 FWHM; agent_helpers/kolmogorov_fit.mjs).
+const SEEING_MIX = [[0.7339, 0.415], [0.2376, 0.800], [0.0285, 2.900]];
+
+// Fraction of each seeing mixture component about offset x (px) that falls inside [-L/2, L/2].
+const INSIDE_GLSL = `
+uniform float u_seeing; // FWHM (px)
+float erf(float x) { // Abramowitz & Stegun 7.1.26, |error| < 1.5e-7
+  float t = 1.0 / (1.0 + 0.3275911 * abs(x));
+  return sign(x) * (1.0 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * exp(-x * x));
+}
+vec3 inside(float x, float L) {
+  vec3 s = 0.70710678 / (vec3(${SEEING_MIX.map(m => m[1]).join(', ')}) * u_seeing);
+  return 0.5 * vec3(erf((0.5 * L - x) * s.x) + erf((0.5 * L + x) * s.x), erf((0.5 * L - x) * s.y) + erf((0.5 * L + x) * s.y),
+                    erf((0.5 * L - x) * s.z) + erf((0.5 * L + x) * s.z));
+}`;
+
+// Energy of each atlas tile's star image, blurred by the seeing, in a centred square of side 2^k px,
+// in two passes. Rows: for each mixture component, a tile row's sum weighted by the fraction of
+// the component inside the square's columns: fragment (k, entry * T + row), entry i * G + j.
+const BOX_ROWS_FS = GLSL_HEADER + TILE_GLSL + INSIDE_GLSL + `
+uniform int u_G;
+out vec4 o;
+void main() {
+  ivec2 f = ivec2(gl_FragCoord.xy);
+  float L = exp2(float(f.x));
+  int entry = f.y / u_T, j = f.y % u_T;
+  ivec2 tile = ivec2(entry / u_G, entry % u_G);
+  vec3 row = vec3(0.0);
+  for (int i = 0; i < ${MAX_TILE}; i++) {
+    if (i >= u_T) break;
+    row += inside(float(i - u_T / 2), L) * taper(vec2(i, j)) * dot(texelT(tile, ivec2(i, j)), vec3(0.2126, 0.7152, 0.0722));
+  }
+  o = vec4(row, 0.0);
+}`;
+
+// ... columns: the row sums weighted likewise, mixed: fragment (k, entry).
+const BOXES_FS = GLSL_HEADER + INSIDE_GLSL + `
+uniform sampler2D u_rows;
+uniform int u_T;
+out vec4 o;
+void main() {
+  ivec2 f = ivec2(gl_FragCoord.xy);
+  float L = exp2(float(f.x));
+  vec3 e = vec3(0.0);
+  for (int j = 0; j < ${MAX_TILE}; j++) {
+    if (j >= u_T) break;
+    e += inside(float(j - u_T / 2), L) * texelFetch(u_rows, ivec2(f.x, f.y * u_T + j), 0).rgb;
+  }
+  o = vec4(dot(vec3(${SEEING_MIX.map(m => m[0]).join(', ')}), e), 0.0, 0.0, 0.0);
+}`;
+
+// Display gain of each atlas tile's star image, from its energies in the pools (u_boxes, from
+// BOXES_FS), and the energy fraction of its brightest pixel: fragment (entry, 0).
+const STAR_GAIN_FS = GLSL_HEADER + GAIN_GLSL + `
+uniform sampler2D u_boxes;
+out vec4 o;
+void main() {
+  int entry = int(gl_FragCoord.x);
+  float resp[${MAX_POOLS}];
+  for (int k = 0; k < ${MAX_POOLS}; k++) resp[k] = k < u_pools ? texelFetch(u_boxes, ivec2(k, entry), 0).r / (u_poolSide[k] * u_poolSide[k]) : 0.0;
+  o = vec4(featureGain(resp), texelFetch(u_boxes, ivec2(0, entry), 0).r, 0.0, 0.0);
 }`;
 
 // Applies the per-channel atmospheric MTF to the packed spectrum.
@@ -221,11 +333,9 @@ uniform vec2 u_origin;     // window origin in the image (px); the image is dark
 uniform vec2 u_center;     // canvas px
 uniform float u_side;      // canvas px spanned by the image
 uniform float u_fsR;       // field-stop radius in image uv
-uniform float u_bgLum;     // sky luminance in eyepiece (cd/m^2)
-uniform float u_bgDisp;    // display level of the background (linear)
-uniform float u_jnd;       // display increment for a threshold star (linear)
-uniform float u_Lth;       // image luminance of a threshold star's peak (cd/m^2)
-uniform float u_adapt;     // luminance the eye is adapted to on a bright object (cd/m^2), 0 if dark adapted
+uniform float u_level;     // display level (linear, fraction of white) of the adaptation luminance
+uniform float u_offset;    // display offset of the sky from it
+uniform float u_span;      // display offset of zero luminance below it, at the gain of uniform light
 uniform float u_lat;       // fractional lateral colour at the field edge (R magnified, B reduced)
 uniform float u_dist;      // fractional pincushion distortion at the field edge
 out vec4 o;
@@ -258,26 +368,15 @@ void main() {
   float lat = u_lat * 0.5;
   vec2 sh = u_shift / float(u_N);
   vec2 uvR = 0.5 + fp / (1.0 + lat) - sh, uvG = 0.5 + fp - sh, uvB = 0.5 + fp / (1.0 - lat) - sh;
-  vec3 sig = sampleRGB(u_imgA, uvR, uvG, uvB);
-  if (u_blend > 0.0) sig = mix(sig, sampleRGB(u_imgB, uvR, uvG, uvB), u_blend);
-  // Object images carry noise about their subtracted sky; only the total (with our sky) is >= 0.
-  sig = max(sig, vec3(-u_bgLum));
-  float lum = dot(sig, vec3(0.2126, 0.7152, 0.0722));
-  // Colour vision fades out for faint light (rod vision).
-  float sat = smoothstep(-2.5, 0.5, log(max(lum + u_bgLum, 1e-12)) / log(10.0));
-  sig = mix(vec3(lum), sig, sat);
-  vec3 lin;
-  if (u_adapt > 0.0) {
-    // Light-adapted eye: luminance relative to the adaptation level, compressed (hue kept).
-    vec3 y = 0.45 * (sig + u_bgLum) / u_adapt;
-    lin = y / (1.0 + dot(y, vec3(0.2126, 0.7152, 0.0722)));
-  } else {
-    vec3 x = sig / u_Lth;
-    vec3 d = u_jnd * mix(x, pow(max(x, 1e-6), vec3(0.85)), step(1.0, x));
-    vec3 head = vec3(1.0 - u_bgDisp);
-    d = d / (1.0 + d / head);
-    lin = u_bgDisp + d;
-  }
+  vec3 d = sampleRGB(u_imgA, uvR, uvG, uvB);
+  if (u_blend > 0.0) d = mix(d, sampleRGB(u_imgB, uvR, uvG, uvB), u_blend);
+  d += u_offset;
+  // Departures from the adaptation level, into the display's range: above it compressed smoothly up
+  // to white; below it a power law of luminance that reaches black at zero luminance; both with
+  // unit slope at the adaptation level.
+  vec3 up = d / (1.0 + d / (1.0 - u_level));
+  vec3 down = u_level * (pow(max(1.0 + d / u_span, 0.0), vec3(u_span / u_level)) - 1.0);
+  vec3 lin = u_level + mix(down, up, step(0.0, d));
   lin *= inside;
   o = vec4(toSRGB(lin.r), toSRGB(lin.g), toSRGB(lin.b), 1.0);
 }`;
@@ -316,6 +415,9 @@ export class EyepieceRenderer {
     this.multiplyProg = ctx.program(MULTIPLY_FS);
     this.seeingProg = ctx.program(SEEING_FS);
     this.compositeProg = ctx.program(COMPOSITE_FS);
+    this.boxRowsProg = ctx.program(BOX_ROWS_FS);
+    this.boxesProg = ctx.program(BOXES_FS);
+    this.starGainProg = ctx.program(STAR_GAIN_FS);
     this.N = 0;          // size of the displayed image
     this.shown = null;   // { W, origin } of the window held by the displayed seeing images
     this.imgs = null;    // displayed seeing images imgA, imgB
@@ -325,8 +427,6 @@ export class EyepieceRenderer {
     this.atlas = null;
     this.atlasInfo = null;
     this.atlases = new LRU(ATLAS_CACHE, e => ctx.deleteTarget(e.atlas)); // job key -> { atlas, info }
-    this.textureIds = new WeakMap();
-    this.nextTextureId = 0;
 
     // Instanced quad geometry.
     this.vao = gl.createVertexArray();
@@ -353,18 +453,13 @@ export class EyepieceRenderer {
 
   /**
    * Start computing the PSF atlas for an N x N image; stepPSF() then does the work.
-   *  G: atlas grid size; pupils, wavefronts: one per tile, in atlasPoints(G, N) order
+   *  G: atlas grid size; tiles: one per atlas tile, in atlasPoints(G, N) order, from the optics
+   *  model: { key (names its pupil function), field() (its pupil-field program, see psf.js) }
    */
-  beginPSF({ N, plan, pupils, wavefronts, G }) {
-    // Everything the atlas depends on; textures by identity.
-    const key = JSON.stringify([N, G, plan, wavefronts, pupils.map(p => ({ ...p, vignetting: this.textureId(p.vignetting) }))]);
-    this.psfJob = { key, plan, pupils, wavefronts, G, step: gridStep(G, N), next: 0,
-      units: this.atlases.has(key) ? 0 : wavefronts.length * plan.pairs };
-  }
-
-  textureId(tex) {
-    if (!this.textureIds.has(tex)) this.textureIds.set(tex, this.nextTextureId++);
-    return this.textureIds.get(tex);
+  beginPSF({ N, plan, tiles, G }) {
+    const key = JSON.stringify([N, G, plan, tiles.map(t => t.key)]);
+    this.psfJob = { key, plan, tiles, fields: [], G, step: gridStep(G, N), next: 0,
+      units: this.atlases.has(key) ? 0 : tiles.length * plan.pairs };
   }
 
   /** Fraction of the current PSF job done. */
@@ -373,13 +468,14 @@ export class EyepieceRenderer {
   /** Compute up to maxPairs wavelength pairs of atlas tiles; returns true once the atlas is ready. */
   stepPSF(maxPairs) {
     const job = this.psfJob;
-    const { plan, G, step, pupils, wavefronts } = job;
+    const { plan, G, step, tiles, fields } = job;
     if (job.next < job.units) {
       job.target ??= this.ctx.target(G * plan.T, G * plan.T);
       for (let n = 0; n < maxPairs && job.next < job.units; n++, job.next++) {
         const tile = Math.floor(job.next / plan.pairs), k = job.next % plan.pairs;
         const i = Math.floor(tile / G), j = tile % G;
-        this.psf.computePair(plan, pupils[tile], wavefronts[tile], k, job.target, [i * plan.T, j * plan.T]);
+        fields[tile] ??= tiles[tile].field();
+        this.psf.computePair(plan, fields[tile], k, job.target, [i * plan.T, j * plan.T]);
       }
       if (job.next < job.units) return false;
       this.atlases.set(job.key, { atlas: job.target, info: { G, T: plan.T, step, plan } });
@@ -395,18 +491,20 @@ export class EyepieceRenderer {
 
   /**
    * Start composing the image with the current atlas; stepImage() then does the work.
-   *  stars: [{px, py, flux (luminance units), color: [r,g,b], radius}] in image pixels
+   *  stars: [{px, py, flux (eyepiece luminance for a unit PSF), color: [r,g,b], radius}] in image pixels
    *  win: { W, origin } window of the N x N image the job works in (see the pipeline above)
-   *  object: null or { source, gain: [r,g,b], pArc, pan: [x, y] (arcsec) }; source is an
-   *          image ({ id, tex, size, scale, mono }) or a King profile ({ id, king: [rc, rt] })
+   *  object: null or { source, gain: [r,g,b], pArc, pan: [x, y] (arcsec) }: gain is eyepiece
+   *          luminance per source unit; source is an image ({ id, tex, size, scale, mono }) or a
+   *          King profile ({ id, king: [rc, rt] })
+   *  display: { pools (display.js), sky (eyepiece luminance), seeing (FWHM px) }
    *  seeing, pixelRad, D: as for the seeing pass (see seeingImages)
    */
-  beginImage({ N, win, stars, object, seeing, pixelRad, D }) {
+  beginImage({ N, win, stars, object, display, seeing, pixelRad, D }) {
     const { G } = this.atlasInfo;
-    const units = [() => this.splat(stars, win)];
+    const units = [() => this.splat(stars, win, display)];
     if (object) {
       const tiles = G === 1 ? [[0, 0]] : Array.from({ length: G * G }, (_, t) => [Math.floor(t / G), t % G]);
-      for (const tile of tiles) units.push(() => this.convolveObject(object, N, win, tile));
+      for (const tile of tiles) units.push(() => this.convolveObject(object, N, win, tile, display));
     }
     units.push(() => this.seeingImages(N, win, seeing, pixelRad, D));
     this.imageJob = { units, next: 0 };
@@ -436,12 +534,13 @@ export class EyepieceRenderer {
     return this.objectTargets;
   }
 
-  /** Splat stars into the window and keep its spectrum. */
-  splat(stars, win) {
+  /** Splat stars into the window, each at its display gain, and keep its spectrum. */
+  splat(stars, win, display) {
     const { ctx } = this, gl = ctx.gl;
     const { starImg, spec, work } = this.targetsFor(win.W);
     const data = new Float32Array(stars.length * 7);
     stars.forEach((s, i) => data.set([s.px, s.py, s.flux, s.color[0], s.color[1], s.color[2], s.radius], i * 7));
+    const gains = stars.length ? this.starGains(display) : null;
     ctx.bindTarget(starImg);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -450,20 +549,22 @@ export class EyepieceRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
       gl.useProgram(this.splatProg.prog);
       const { G, T, step } = this.atlasInfo;
-      ctx.setUniforms(this.splatProg, { u_size: [win.W, win.W], u_origin: win.origin, u_G: G, u_gridStep: step, u_atlas: this.atlas, u_T: T });
+      ctx.setUniforms(this.splatProg, { u_size: [win.W, win.W], u_origin: win.origin, u_G: G, u_gridStep: step, u_atlas: this.atlas, u_T: T,
+        u_starGain: gains, u_bgLum: display.sky });
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.bindVertexArray(this.vao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, stars.length);
       gl.bindVertexArray(null);
       gl.disable(gl.BLEND);
+      ctx.deleteTarget(gains);
     }
     ctx.run(this.packProg, work, { u_src: starImg });
     this.fft.transform(work.tex, spec, win.W);
   }
 
   /** Spectrum of the object (weighted for atlas tile `tile` when G > 1) into `dst`. */
-  objectSpectrum(object, N, win, tile, dst) {
+  objectSpectrum(object, N, win, tile, display, dst) {
     const { G, step } = this.atlasInfo;
     const { work } = this.targetsFor(win.W);
     const src = object.source;
@@ -476,20 +577,21 @@ export class EyepieceRenderer {
         u_taps: taps, u_lod: Math.max(0, Math.log2(f / taps)) };
     }
     this.ctx.run(this.resampleProg, work, {
-      ...sampling, u_pArc: object.pArc, u_pan: object.pan, u_N: N, u_origin: win.origin, u_gain: object.gain, u_G: G, u_gridStep: step, u_tile: tile,
+      ...sampling, u_pArc: object.pArc, u_pan: object.pan, u_N: N, u_origin: win.origin, u_gain: object.gain, u_bgLum: display.sky,
+      u_G: G, u_gridStep: step, u_tile: tile,
     });
     this.fft.transform(work.tex, dst, win.W);
   }
 
   /** Add the object convolved with atlas tile `tile` (weighted by that tile when G > 1) to the spectrum. */
-  convolveObject(object, N, win, tile) {
+  convolveObject(object, N, win, tile, display) {
     const { ctx } = this, gl = ctx.gl;
     const { G, T } = this.atlasInfo;
     const { W } = win, ot = this.objectTargetsFor(W);
     // The unweighted object's spectrum does not depend on the PSF, so it is kept between images.
-    const key = JSON.stringify([N, win, object.pArc, object.pan, object.gain, object.source.id]);
+    const key = JSON.stringify([N, win, object.pArc, object.pan, object.gain, display.sky, object.source.id]);
     if (G > 1 || ot.key !== key) {
-      this.objectSpectrum(object, N, win, tile, ot.spec);
+      this.objectSpectrum(object, N, win, tile, display, ot.spec);
       ot.key = G > 1 ? '' : key;
     }
     const { work, spec } = this.targetsFor(W);
@@ -497,7 +599,7 @@ export class EyepieceRenderer {
     this.fft.transform(work.tex, ot.psfSpec, W);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    ctx.run(this.multiplyProg, spec, { u_A: ot.spec, u_B: ot.psfSpec, u_N: W });
+    ctx.run(this.multiplyProg, spec, { u_A: ot.spec, u_B: ot.psfSpec, u_N: W, ...poolUniforms(display.pools) });
     gl.disable(gl.BLEND);
   }
 
@@ -523,16 +625,38 @@ export class EyepieceRenderer {
     this.shown = win;
   }
 
+  /** A new G^2 x 1 target of each atlas tile's star display gain and brightest-pixel energy fraction. */
+  starGains(display) {
+    const boxes = this.starEnergies(display.seeing, display.pools.side.length), gains = this.ctx.target(this.atlasInfo.G ** 2, 1);
+    this.ctx.run(this.starGainProg, gains, { ...poolUniforms(display.pools), u_boxes: boxes });
+    this.ctx.deleteTarget(boxes);
+    return gains;
+  }
+
+  /**
+   * Energy fractions of each atlas tile's star image, blurred by long-exposure seeing of FWHM
+   * seeing px, inside centred squares of side 1, 2, 4, ... px (count sizes): a new count x G^2
+   * target, texel (k, tile entry i * G + j).
+   */
+  starEnergies(seeing, count) {
+    const { G, T } = this.atlasInfo;
+    const rows = this.ctx.target(count, G * G * T), t = this.ctx.target(count, G * G);
+    this.ctx.run(this.boxRowsProg, rows, { u_atlas: this.atlas, u_T: T, u_G: G, u_seeing: seeing });
+    this.ctx.run(this.boxesProg, t, { u_rows: rows, u_T: T, u_seeing: seeing });
+    this.ctx.deleteTarget(rows);
+    return t;
+  }
+
   /**
    * Composite to the canvas.
-   *  view: { center: [x, y], side, fsR, lateral, distortion }   tone: { bgLum, bgDisp, jnd, Lth, adapt }
+   *  view: { center: [x, y], side, fsR, lateral, distortion }   tone: { level, offset, span } (display.js displayMapping)
    *  blend: weight of the second seeing image; shift: image shift (image px)
    */
   present({ view, tone, blend, shift }) {
     this.ctx.run(this.compositeProg, null, {
       u_imgA: this.imgs.imgA, u_imgB: this.imgs.imgB, u_blend: blend, u_shift: shift, u_N: this.N, u_W: this.shown.W, u_origin: this.shown.origin,
       u_center: view.center, u_side: view.side, u_fsR: view.fsR,
-      u_bgLum: tone.bgLum, u_bgDisp: tone.bgDisp, u_jnd: tone.jnd, u_Lth: tone.Lth, u_adapt: tone.adapt,
+      u_level: tone.level, u_offset: tone.offset, u_span: tone.span,
       u_lat: view.lateral, u_dist: view.distortion,
     });
   }

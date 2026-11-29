@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html><body style="background:#000;color:#ccc;font:11px monospace">
+<canvas id="gl" width="16" height="16"></canvas>
+<div id="out" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+<script type="module">
+// Which geometric feature makes which structure in a traced PSF: the same defocused star (150/650
+// sphere, screw A +1, focuser +400 um, no seeing) with the mirror clips and/or spider vanes
+// removed from the geometry, and the classic model's PSF; log stretch over 4 decades.
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF } from '../js/gl/psf.js';
+import { TracedPupils } from '../js/gl/pupil_traced.js';
+import { ClassicPupils } from '../js/gl/pupil_classic.js';
+import { spectralWeights, derived } from '../js/optics.js';
+import { defaultState, opticsState } from '../js/state.js';
+import { mirrorPose } from '../js/collimation.js';
+import { traceField, pupilWave, focuserZero, forNodes } from '../js/raytrace.js';
+import { wavefront, evalWavefront } from '../js/optics.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const traced = new TracedPupils(ctx), classic = new ClassicPupils(ctx);
+const lambdas = [550, 550], { weights } = spectralWeights(lambdas);
+const state = defaultState(), s = state.slots.A;
+Object.assign(s.scope, { mirror: 'sphere', F: 650 });
+s.collimation.primary = [1, 0, 0];
+s.defocus = 0.4;
+const o = opticsState(state), d = derived(o.scope, o.eyepiece, o.observer);
+const p = 0.72 * 4.848e-6; // 0.72" pixels, as the view at 130x and zoom 3
+const out = [];
+const show = (label, field, slopeNm, pupil) => {
+  const plan = planPSF({ D: o.scope.D, pixelRad: p, lambdas, weights, slopeNm, pupil, Tmax: 256, level: Infinity });
+  const dest = ctx.target(plan.T, plan.T);
+  eng.compute(plan, field, dest);
+  const px = ctx.readFloat(dest), T = plan.T;
+  const c = document.createElement("canvas"); c.width = c.height = T; c.style.width = c.style.height = `${2 * T}px`; c.style.imageRendering = "pixelated";
+  const img = c.getContext('2d').createImageData(T, T);
+  let max = 0;
+  for (let i = 0; i < T * T; i++) max = Math.max(max, px[4 * i + 1]);
+  for (let y = 0; y < T; y++) for (let x = 0; x < T; x++) {
+    const v = Math.max(0, 1 + Math.log10(px[4 * (y * T + x) + 1] / max) / 4) * 255, j = 4 * ((T - 1 - y) * T + x);
+    img.data[j] = img.data[j + 1] = img.data[j + 2] = v; img.data[j + 3] = 255;
+  }
+  c.getContext('2d').putImageData(img, 0, 0);
+  const div = document.createElement("div"); div.append(`${label} K${plan.K} s${plan.s} T${plan.T} slope ${slopeNm.toFixed(0)}${plan.sampled ? "" : " UNDERSAMPLED"}`, document.createElement("br"), c);
+  document.getElementById('out').appendChild(div);
+  ctx.deleteTarget(dest);
+  return px;
+};
+// Variants trace directly: the model's trace cache keys omit this test-only removal of the clips.
+[['traced', true, true], ['traced, no clips', false, true], ['traced, no vanes', true, false], ['traced, no clips or vanes', false, false]].forEach(([label, clips, vanes], i) => {
+  const sc = { ...o.scope, vanes: vanes ? o.scope.vanes : 0 };
+  const pose = mirrorPose(sc, o.collimation);
+  if (!clips) pose.g = { ...pose.g, clipReach: 0 };
+  const ref = focuserZero(sc, pose), trace = traceField(sc, pose, [0, 0], ref);
+  const W = pupilWave(trace, sc, o.eyepiece, pose, [0, 0], ref + o.defocus);
+  show(label, traced.field(4 + i, trace, W, 1), 16416, traced.view({ o: { ...o, scope: sc }, d, pose }).pupil);
+  out.push(label);
+});
+{
+  const pose = mirrorPose(o.scope, o.collimation);
+  const view = classic.view({ o, d, pose });
+  const tile = view.tiles([[0, 0]])[0];
+  show('classic', tile.field(), tile.slopeNm, view.pupil);
+  // Traced aperture with the classic wavefront (in the traced frame and sign: W(p) = -Wc(-p)),
+  // and with its own traced wavefront.
+  const ref = focuserZero(o.scope, pose), trace = traceField(o.scope, pose, [0, 0], ref);
+  const wf = wavefront(o, [0, 0], pose.axisTheta), W = new Float64Array(trace.L.length);
+  forNodes(trace, (k, x, y) => { W[k] = -evalWavefront(wf, -x, -y); });
+  show('traced aperture, classic wavefront', traced.field(0, trace, W, 1), tile.slopeNm, view.pupil);
+  show('traced aperture, traced wavefront', traced.field(1, trace, pupilWave(trace, o.scope, o.eyepiece, pose, [0, 0], ref + o.defocus), 1), tile.slopeNm, view.pupil);
+  // Without clips or vanes in either model, the apertures differ only in the obstruction's shape.
+  const sc0 = { ...o.scope, vanes: 0 };
+  const view0 = classic.view({ o: { ...o, scope: sc0 }, d, pose });
+  const t0 = view0.tiles([[0, 0]])[0];
+  const a = show('classic, no vanes', t0.field(), t0.slopeNm, view0.pupil);
+  const pose0 = mirrorPose(sc0, o.collimation); pose0.g = { ...pose0.g, clipReach: 0 };
+  const tr0 = traceField(sc0, pose0, [0, 0], ref), W0 = new Float64Array(tr0.L.length);
+  forNodes(tr0, (k, x, y) => { W0[k] = -evalWavefront(wf, -x, -y); });
+  const b = show('traced aperture (no clips, vanes), classic wavefront', traced.field(2, tr0, W0, 1), t0.slopeNm, view0.pupil);
+  let l1 = 0, sa = 0;
+  for (let i = 1; i < a.length; i += 4) { l1 += Math.abs(a[i] - b[i]); sa += a[i]; }
+  out.push(`L1(classic no vanes, traced aperture no clips/vanes + classic wavefront) = ${(l1 / sa).toFixed(4)}`);
+  // Classic at the focuser position with the traced model's defocus (51.5 um nearer: its focus
+  // omits that the centred star's image lies off the tilted mirror's axis), against the traced PSF.
+  const om = { ...o, scope: sc0, focus: o.focus - 0.0515 };
+  const viewM = classic.view({ o: om, d, pose }), tM = viewM.tiles([[0, 0]])[0];
+  const cm = show('classic, no vanes, matched focus', tM.field(), tM.slopeNm, viewM.pupil);
+  const tt = show('traced, no clips or vanes', traced.field(3, tr0, pupilWave(tr0, sc0, o.eyepiece, pose0, [0, 0], ref + o.defocus), 1), tM.slopeNm, viewM.pupil);
+  let l2 = 0, sm = 0;
+  for (let i = 1; i < cm.length; i += 4) { l2 += Math.abs(cm[i] - tt[i]); sm += cm[i]; }
+  out.push(`L1(classic matched focus, traced no clips/vanes) = ${(l2 / sm).toFixed(4)}`);
+}
+window.RESULT = out.join(', ');
+</script></body></html>

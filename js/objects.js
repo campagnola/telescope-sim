@@ -3,24 +3,25 @@
 // structure (King profile) and luminosity function, with the light of stars too faint to draw
 // spread over the same profile. Angles in arcsec, magnitudes V.
 import { starColor, mulberry32, randomField } from './sky.js';
+import { pooledMoments } from './vision.js';
 
 // Galaxy images: SDSS DR16 r band via NASA SkyView, sky-subtracted half floats feathered at the
 // edges, in 16-bit PNGs (agent_helpers/fits_prep.mjs); V from their SDSS photometry, V = r + 0.25.
 // Planet moons: plausible elongations (Jupiter equatorial radius 22", Saturn 10.4").
 export const OBJECTS = {
   moon: {
-    name: 'Moon (first quarter)', mag: -10.1, adapt: true,
+    name: 'Moon (first quarter)', mag: -10.1,
     image: { url: 'assets/moon.jpg', scale: 0.913 },
     credit: 'Moon: NASA Scientific Visualization Studio, from LRO data',
   },
   jupiter: {
-    name: 'Jupiter', mag: -2.4, adapt: true, compact: true,
+    name: 'Jupiter', mag: -2.4, compact: true,
     image: { url: 'assets/jupiter.jpg', scale: 0.0815 },
     moons: [[-95, 1, 5.0, 1.17], [160, -2, 5.3, 0.87], [-290, 3, 4.6, 0.83], [470, -5, 5.6, 0.86]], // Io, Europa, Ganymede, Callisto: x, y, V, B-V
     credit: 'Jupiter: NASA, ESA, A. Simon (GSFC); Hubble 2017',
   },
   saturn: {
-    name: 'Saturn (rings open 26°)', mag: -0.4, adapt: true, compact: true,
+    name: 'Saturn (rings open 26°)', mag: -0.4, compact: true,
     image: { url: 'assets/saturn.jpg', scale: 0.0361 },
     moons: [[-180, 45, 8.4, 1.28], [70, -25, 9.7, 0.76], [-55, 15, 10.4, 0.71], [40, 16, 10.2, 0.73]], // Titan, Rhea, Dione, Tethys
     credit: 'Saturn: NASA, ESA, E. Karkoschka (U. Arizona); Hubble 2004',
@@ -83,6 +84,13 @@ function kingTotal(rc, rt) {
   return s;
 }
 
+/** vision.js pooledMoments of the King profile, sampled on a 256 x 256 grid across its tidal diameter. */
+function kingPooled(rc, rt) {
+  const n = 256, cell = 2 * rt / n;
+  const values = Float64Array.from({ length: n * n }, (_, i) => kingProfile(Math.hypot((i % n + 0.5) * cell - rt, (Math.floor(i / n) + 0.5) * cell - rt), rc, rt));
+  return pooledMoments(values, n, n, cell);
+}
+
 /** Radii drawn from a King profile. */
 function kingRadii(rc, rt, count, rnd) {
   const n = 4000, cdf = new Float64Array(n + 1);
@@ -121,8 +129,9 @@ export function clusterStars(cluster, seed) {
 /**
  * Point sources of an object brighter than magLimit, and for a cluster its glow: the light left
  * over (fainter members and unlisted ones) spread over the King profile, as an extended source
- * { source: { id, king: [rc, rt], sum, scale }, mag, color } (sum: profile integral over
- * arcsec^2, so scale is 1 arcsec per unit); glow is null otherwise.
+ * { source: { id, king: [rc, rt], sum, scale, area, pooled }, mag, color } (sum: profile integral
+ * over arcsec^2, so scale is 1 arcsec per unit; area and pooled as for image sources, gl/source.js);
+ * glow is null otherwise.
  */
 export function objectStars(obj, magLimit) {
   if (obj.moons) return { stars: obj.moons.map(([x, y, mag, bv]) => ({ x, y, mag, color: starColor(bv) })), glow: null };
@@ -135,7 +144,8 @@ export function objectStars(obj, magLimit) {
   if (!(glowFlux > 0)) throw new Error(`cluster members outshine the cluster's total magnitude ${c.mag}`);
   const field = randomField(c.fieldDensity, 1, magLimit);
   const glow = {
-    source: { id: `king ${c.rc} ${c.rt}`, king: [c.rc, c.rt], sum: kingTotal(c.rc, c.rt), scale: 1 },
+    source: { id: `king ${c.rc} ${c.rt}`, king: [c.rc, c.rt], sum: kingTotal(c.rc, c.rt), scale: 1, area: (2 * c.rt) ** 2,
+      pooled: kingPooled(c.rc, c.rt) },
     mag: -2.5 * Math.log10(glowFlux), color: starColor(c.glowBV),
   };
   return { stars: [...shown, ...field], glow };

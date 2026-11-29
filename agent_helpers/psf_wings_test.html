@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// Far wings of an in-focus PSF (150 mm f/4 parabola, 42 mm obstruction, four 1 mm vanes at
+// 0/90°), computed with a large FFT field, per display pixel (fraction of the star's light, green):
+// along a spike (the x axis), along the diagonal, the mean over each ring away from the spikes,
+// and the light outside each radius; then for several levels the radius beyond which no pixel
+// exceeds the level, against psfRadius's bound, and the brightest pixel beyond the bound (in levels). ?px=<arcsec per display pixel> (default 3.9: 10 mm
+// at 60x).
+import { GLContext } from '../js/gl/glutil.js';
+import { FFT } from '../js/gl/fft.js';
+import { PSFEngine, planPSF, psfWavelengths, psfRadius } from '../js/gl/psf.js';
+import { ClassicPupils } from '../js/gl/pupil_classic.js';
+import { spectralWeights } from '../js/optics.js';
+import { ARCSEC } from '../js/units.js';
+
+const ctx = new GLContext(document.getElementById('gl'));
+const eng = new PSFEngine(ctx, new FFT(ctx));
+const classic = new ClassicPupils(ctx);
+const WHITE = ctx.texture(1, 1, { internal: 'RGBA8', data: new Uint8Array([255, 255, 255, 255]) });
+const pupil = { outer: 1, inner: 42 / 150, vanes: 4, vaneHW: 0.5 / 75, vaneAngle: 0, shadow: [0, 0], hub: [0, 0], vignetting: WHITE };
+const wf = { w020: 0, w040: 0, coma: [0, 0], astig: [0, 0], tref: [0, 0], zone: [0, 0.7, 0.08], edge: [0, 0.85], tilt: [0, 0] };
+const pixelRad = +(new URLSearchParams(location.search).get('px') ?? 3.9) * ARCSEC;
+const lambdas = psfWavelengths(150, pixelRad);
+const { weights } = spectralWeights(lambdas);
+const plan = planPSF({ D: 150, pixelRad, lambdas, weights, slopeNm: 0, pupil, Kmin: 2048, Kmax: 2048, Tmax: 4096, level: Infinity });
+const dest = ctx.target(plan.T, plan.T);
+eng.compute(plan, classic.field(pupil, wf), dest);
+const px = ctx.readFloat(dest), T = plan.T, c = T / 2;
+const at = (x, y) => px[4 * ((c + y) * T + c + x) + 1];
+let total = 0;
+for (let y = -c; y < c; y++) for (let x = -c; x < c; x++) total += at(x, y);
+const lamD = 535e-9 / 0.15 / pixelRad; // lambda/D in display px
+const out = [`px ${pixelRad / ARCSEC}" = ${(1 / lamD).toFixed(2)} lambda/D; K ${plan.K} s ${plan.s} T ${T} (field +-${(c / lamD).toFixed(0)} lambda/D); sum ${total.toFixed(4)}; peak ${at(0, 0).toExponential(2)}`];
+const radii = [2, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80, 100, 120, 140].filter(r => r < c - 2);
+for (const r of radii) {
+  let ring = 0, n = 0, outside = 0;
+  for (let y = -c; y < c; y++) for (let x = -c; x < c; x++) {
+    const d = Math.hypot(x, y);
+    if (d >= r) outside += at(x, y);
+    if (Math.abs(d - r) < 0.5 && Math.min(Math.abs(x), Math.abs(y)) > 3) { ring += at(x, y); n++; }
+  }
+  const d = Math.round(r / Math.SQRT2);
+  out.push(`r ${String(r).padStart(3)} px (${(r / lamD).toFixed(0).padStart(4)} l/D): spike ${at(r, 0).toExponential(2)}  diag ${at(d, d).toExponential(2)}  ring mean ${(ring / n).toExponential(2)}  outside ${outside.toExponential(2)}`);
+}
+// Largest distance of a pixel above each level (spikes included), against the bound.
+for (const level of [1e-4, 1e-5, 1e-6, 1e-7, 1e-8]) {
+  const bound = psfRadius(plan, level);
+  let r = 0, beyond = 0;
+  for (let y = -c; y < c; y++) for (let x = -c; x < c; x++) {
+    const d = Math.hypot(x, y);
+    if (at(x, y) > level) r = Math.max(r, d);
+    if (d > bound) beyond = Math.max(beyond, at(x, y));
+  }
+  out.push(`level ${level.toExponential(0)}: light above it out to ${r.toFixed(0)} px; psfRadius ${bound.toFixed(0)} px (tile half ${c}); brightest beyond ${(beyond / level).toFixed(2)} levels`);
+}
+window.RESULT = out.join('\n');
+</script></body></html>

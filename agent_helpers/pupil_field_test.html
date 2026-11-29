@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html><body>
+<canvas id="gl" width="16" height="16"></canvas>
+<script type="module">
+// The pupil field itself (before the transform) of the classic and the ray-traced model for the
+// same state (150/650 sphere, screw A +1, focuser +400 um): differences of amplitude and phase
+// per radius band, to locate where the traced pupil function departs from the classic one. The
+// classic model's pupil axes are the view's rotated by 180°, with the opposite wavefront sign, so
+// its field at p is compared with the conjugate of the traced field at -p.
+import { GLContext } from '../js/gl/glutil.js';
+import { planPSF } from '../js/gl/psf.js';
+import { TracedPupils } from '../js/gl/pupil_traced.js';
+import { ClassicPupils } from '../js/gl/pupil_classic.js';
+import { spectralWeights, derived } from '../js/optics.js';
+import { defaultState, opticsState } from '../js/state.js';
+import { mirrorPose } from '../js/collimation.js';
+import { traceField, focuserZero, forNodes } from '../js/raytrace.js';
+import { wavefront, evalWavefront } from '../js/optics.js';
+const HYBRID = new URLSearchParams(location.search).has('hybrid'); // traced aperture, classic wavefront
+
+const ctx = new GLContext(document.getElementById('gl'));
+const state = defaultState(), s = state.slots.A;
+Object.assign(s.scope, { mirror: 'sphere', F: 650 });
+s.collimation.primary = [1, 0, 0];
+s.defocus = 0.4;
+const o = opticsState(state), d = derived(o.scope, o.eyepiece, o.observer), pose = mirrorPose(o.scope, o.collimation);
+const lambdas = [550, 550], { weights } = spectralWeights(lambdas);
+const fields = {};
+let plan;
+for (const [name, model] of [['classic', new ClassicPupils(ctx)], ['traced', new TracedPupils(ctx)]]) {
+  const view = model.view({ o, d, pose });
+  const tile = view.tiles([[0, 0]])[0];
+  plan ??= planPSF({ D: o.scope.D, pixelRad: 0.72 * 4.848e-6, lambdas, weights, slopeNm: tile.slopeNm, pupil: view.pupil, Tmax: 256, level: Infinity });
+  let f = tile.field();
+  if (HYBRID && name === 'traced') {
+    const trace = traceField(o.scope, pose, [0, 0], focuserZero(o.scope, pose));
+    const wf = wavefront(o, [0, 0], pose.axisTheta), W = new Float64Array(trace.L.length);
+    forNodes(trace, (k, x, y) => { W[k] = -evalWavefront(wf, -x, -y); });
+    f = model.field(0, trace, W, 1);
+  }
+  const t = ctx.target(plan.K, plan.K);
+  ctx.run(f.prog, t, { ...f.uniforms, u_K: plan.K, u_dxn: [plan.dxn[0], plan.dxn[1]], u_lambda: [550, 550], u_shift: plan.shift });
+  fields[name] = ctx.readFloat(t);
+}
+const K = plan.K, dxn = plan.dxn[0], bands = 20, stat = Array.from({ length: bands }, () => ({ n: 0, da: 0, dph: 0, maxda: 0 }));
+for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) {
+  const x = (i < K / 2 ? i : i - K) * dxn, y = (j < K / 2 ? j : j - K) * dxn, r = Math.hypot(x, y);
+  if (r > 1.05) continue;
+  const k = 4 * (j * K + i), km = 4 * (((K - j) % K) * K + (K - i) % K), a = fields.classic, b = fields.traced;
+  const aa = Math.hypot(a[k], a[k + 1]), ab = Math.hypot(b[km], b[km + 1]);
+  const band = Math.min(bands - 1, Math.floor(r / 1.05 * bands));
+  const st = stat[band];
+  st.n++; st.da += Math.abs(aa - ab); st.maxda = Math.max(st.maxda, Math.abs(aa - ab));
+  if (aa > 0.5 && ab > 0.5) {
+    let dph = -Math.atan2(b[km + 1], b[km]) - Math.atan2(a[k + 1], a[k]);
+    dph = Math.atan2(Math.sin(dph), Math.cos(dph));
+    st.dph += Math.abs(dph);
+  }
+}
+// Amplitude maps over the pupil (traced point-reflected into the classic's axes) and their difference.
+const half = Math.ceil(1.05 / dxn), side = 2 * half + 1;
+for (const [label, amp] of [['classic', (i, j) => Math.hypot(fields.classic[4 * (j * K + i)], fields.classic[4 * (j * K + i) + 1])],
+  ['traced', (i, j) => { const k = 4 * (((K - j) % K) * K + (K - i) % K); return Math.hypot(fields.traced[k], fields.traced[k + 1]); }]]) {
+  const c = document.createElement('canvas'); c.width = c.height = side; c.style.width = c.style.height = `${3 * side}px`; c.style.imageRendering = 'pixelated';
+  const img = c.getContext('2d').createImageData(side, side);
+  for (let y = -half; y <= half; y++) for (let x = -half; x <= half; x++) {
+    const v = amp((x + K) % K, (y + K) % K) * 255, q = 4 * ((half - y) * side + x + half);
+    img.data[q] = img.data[q + 1] = img.data[q + 2] = v; img.data[q + 3] = 255;
+  }
+  c.getContext('2d').putImageData(img, 0, 0);
+  document.body.append(label, c);
+}
+window.RESULT = `K ${K} dxn ${dxn.toFixed(4)}\n` + stat.map((st, b) => `r ${(b * 1.05 / bands).toFixed(2)}-${((b + 1) * 1.05 / bands).toFixed(2)}: ` +
+  `mean |amp diff| ${(st.da / st.n).toFixed(4)} max ${st.maxda.toFixed(3)}, mean |phase diff| ${(st.dph / st.n).toFixed(4)} rad`).join('\n');
+</script></body></html>

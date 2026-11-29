@@ -10,7 +10,9 @@ uniform vec3 u_a, u_V;            // primary axis and vertex
 uniform vec3 u_C, u_Ce, u_n, u_u, u_v;  // secondary plane point, outline center, normal, major, minor
 uniform float u_b, u_holderLen;
 uniform int u_vanes;
-uniform float u_vaneW, u_vaneAngle, u_zVane;
+uniform float u_vaneW, u_vaneAngle, u_zVane, u_vaneInner, u_vaneHalfHeight;
+uniform float u_zTop, u_clipReach, u_clipHalfWidth;
+uniform vec3 u_clipAngles;
 uniform float u_ambient;
 out vec4 o;
 
@@ -83,7 +85,7 @@ float hitVanes(vec3 ro, vec3 rd) {
     vec2 dir = vec2(cos(ang), sin(ang)), perp = vec2(-dir.y, dir.x);
     vec3 o2 = vec3(dot(ro.xy, dir), dot(ro.xy, perp), ro.z - u_zVane);
     vec3 d2 = vec3(dot(rd.xy, dir), dot(rd.xy, perp), rd.z);
-    vec3 lo = vec3(u_b * 0.45, -0.5 * u_vaneW, -10.0), hi = vec3(u_Rt, 0.5 * u_vaneW, 10.0);
+    vec3 lo = vec3(u_vaneInner, -0.5 * u_vaneW, -u_vaneHalfHeight), hi = vec3(u_Rt, 0.5 * u_vaneW, u_vaneHalfHeight);
     vec3 inv = 1.0 / d2;
     vec3 t0 = (lo - o2) * inv, t1 = (hi - o2) * inv;
     vec3 tmin = min(t0, t1), tmax = max(t0, t1);
@@ -126,7 +128,7 @@ vec3 trace(vec3 ro, vec3 rd) {
     float tWall = cylExit(ro, rd, u_Rt);
     vec3 nP; vec2 loc;
     float tPri = hitPrimary(ro, rd, nP, loc);
-    float tTop = rd.z > 0.0 ? (u_F + u_D * 0.6 - ro.z) / rd.z : INF;
+    float tTop = rd.z > 0.0 ? (u_zTop - ro.z) / rd.z : INF;
     float tBot = rd.z < 0.0 ? (-25.0 - ro.z) / rd.z : INF;
 
     float t = min(min(min(tSec, tHold), min(tVane, tWall)), min(min(tPri, tTop), tBot));
@@ -144,12 +146,10 @@ vec3 trace(vec3 ro, vec3 rd) {
       float r = length(loc);
       if (r > u_D * 0.5) return att * 0.03;
       if (r > 3.2 && r < 6.5) return att * vec3(0.03, 0.03, 0.05);  // dark centre-mark donut
-      // Three mirror clips at the edge.
-      float ang = atan(loc.y, loc.x);
+      // Mirror clips at the edge.
       for (int k = 0; k < 3; k++) {
-        float ca = 1.5707963 + 2.0943951 * float(k) + 1.0471976;
-        vec2 cdir = vec2(cos(ca), sin(ca));
-        if (r > u_D * 0.5 - 4.0 && abs(loc.x * cdir.y - loc.y * cdir.x) < 6.0 && dot(loc, cdir) > 0.0) return att * 0.08;
+        vec2 cdir = vec2(cos(u_clipAngles[k]), sin(u_clipAngles[k]));
+        if (r > u_D * 0.5 - u_clipReach && abs(loc.x * cdir.y - loc.y * cdir.x) < u_clipHalfWidth && dot(loc, cdir) > 0.0) return att * 0.08;
       }
       att *= 0.9;
       ro = p; rd = reflect(rd, nP);
@@ -207,7 +207,8 @@ export class CheshireRenderer {
       u_xEye: g.xEye, u_xTool: g.xToolBottom, u_rTool: g.rTool, u_xDt: g.xDrawtube, u_rDt: g.rDrawtube, u_rPeep: g.rPeep,
       u_a: pose.a, u_V: pose.V, u_C: pose.C, u_Ce: pose.Ce, u_n: pose.n, u_u: pose.u, u_v: pose.v, u_b: pose.b, u_holderLen: g.holderLen,
       u_vanes: scope.vanes, u_vaneW: scope.vaneWidth, u_vaneAngle: scope.vaneAngle * DEG,
-      u_zVane: pose.zVane, u_ambient: ambient,
+      u_zVane: pose.zVane, u_vaneInner: g.vaneInner, u_vaneHalfHeight: g.vaneHalfHeight,
+      u_zTop: g.zTop, u_clipReach: g.clipReach, u_clipHalfWidth: g.clipHalfWidth, u_clipAngles: g.clipAngles, u_ambient: ambient,
     });
   }
 }
