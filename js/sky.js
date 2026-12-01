@@ -68,11 +68,13 @@ export function makeStars(target, region, magLimit) {
 
 /**
  * Random field stars brighter than magLimit, density 1 = average sky, in the sky cells that meet
- * `region` ({ center: [x, y], radius }, arcsec). Each cell draws its stars from its own seed, so
- * a star keeps its place whatever region is drawn.
+ * `region` ({ center: [x, y], radius }, arcsec). Each cell draws its stars from its own seed,
+ * brightest first, so a star keeps its place and magnitude whatever region and magLimit are drawn.
  */
 export function randomField(density, seed, magLimit, { center: [cx, cy], radius }) {
-  const perCell = (FIELD_CELL / 3600) ** 2 * density * 10 ** (COUNT_A + COUNT_B * (magLimit - 6));
+  // Expected stars per cell brighter than V = 6, and brighter than magLimit.
+  const n6 = (FIELD_CELL / 3600) ** 2 * density * 10 ** COUNT_A;
+  const nLimit = n6 * 10 ** (COUNT_B * (magLimit - 6));
   const out = [];
   for (let i = Math.floor((cx - radius) / FIELD_CELL); i * FIELD_CELL <= cx + radius; i++) {
     for (let j = Math.floor((cy - radius) / FIELD_CELL); j * FIELD_CELL <= cy + radius; j++) {
@@ -80,10 +82,10 @@ export function randomField(density, seed, magLimit, { center: [cx, cy], radius 
       const nearX = Math.min(Math.max(cx, x0), x0 + FIELD_CELL), nearY = Math.min(Math.max(cy, y0), y0 + FIELD_CELL);
       if (Math.hypot(nearX - cx, nearY - cy) > radius) continue;
       const rnd = mulberry32(seed * 7919 ^ Math.imul(i, 0x9E3779B1) ^ Math.imul(j, 0x85EBCA77));
-      const count = Math.floor(perCell) + (rnd() < perCell % 1 ? 1 : 0);
-      for (let k = 0; k < count; k++) {
+      // A Poisson process in the expected cumulative count n, which sets each star's magnitude.
+      for (let n = -Math.log(1 - rnd()); n < nLimit; n -= Math.log(1 - rnd())) {
         const x = x0 + FIELD_CELL * rnd(), y = y0 + FIELD_CELL * rnd();
-        const mag = magLimit + Math.log10(1 - rnd()) / COUNT_B;
+        const mag = 6 + Math.log10(n / n6) / COUNT_B;
         const bv = Math.min(2, Math.max(-0.3, 0.7 + 0.4 * gauss(rnd)));
         out.push({ x, y, mag, color: starColor(Math.round(bv * 10) / 10) });
       }

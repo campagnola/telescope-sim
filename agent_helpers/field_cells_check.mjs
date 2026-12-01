@@ -1,4 +1,4 @@
-// Checks the cell-drawn random field: mean density, and stars keep their places across regions.
+// Checks the cell-drawn random field: mean density, and stars keep their places and magnitudes across regions and limits.
 import { randomField } from '../js/sky.js';
 
 const DEG = 3600;
@@ -17,3 +17,8 @@ const panned = randomField(10, 1, 14.5, { center: [2 * DEG, -1.5 * DEG], radius:
 console.log(`panned-region stars also in big region: ${panned.filter(s => bigKeys.has(key(s))).length} / ${panned.length}`);
 const near = panned.filter(s => Math.hypot(s.x - 2 * DEG, s.y + 1.5 * DEG) <= 0.4 * DEG).length;
 console.log(`panned stars inside its disc: ${near}, expected ${(0.16 * expected).toFixed(0)}`);
+// A brighter magLimit gives exactly the stars of a fainter one that are brighter than it.
+const bright = randomField(10, 1, 12.5, { center: [0, 0], radius: 0.4 * DEG });
+const smallKeys = new Set(small.map(key));
+const subset = small.filter(s => s.mag < 12.5).length;
+console.log(`limit 12.5: ${bright.length} stars, ${bright.filter(s => smallKeys.has(key(s))).length} also at limit 14.5, which has ${subset} brighter than 12.5`);
