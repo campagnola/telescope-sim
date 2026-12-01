@@ -43,7 +43,15 @@ details.section > summary { cursor: pointer; font-weight: 600; color: #e6edf3; p
   width: 100%; min-width: 0; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 1px 2px; }
 .value:hover { border-color: var(--line); }
 .value:focus { outline: none; border-color: #8aa4c8; background: #0f1216; }
-select { width: 100%; background: #0f1216; color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; font: inherit; }
+/* In-page menus (base-select) open beside their box and scroll. Chrome's native menu opens over
+   the box when too tall, and the opening click's release then selects an item. */
+select, ::picker(select) { appearance: base-select; background: #0f1216; color: var(--text); border: 1px solid var(--line); border-radius: 3px; }
+select { width: 100%; padding: 2px 4px; font: inherit; }
+::picker(select) { padding: 2px 0; }
+option { padding: 1px 8px; }
+option:hover, option:focus-visible { background: #2a3340; outline: none; }
+optgroup { padding-top: 2px; color: var(--dim); }
+optgroup option { color: var(--text); }
 .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
 .buttons button { background: #222a33; color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 3px 8px; cursor: pointer; font: inherit; }
 .buttons button:hover { background: #2c3642; }

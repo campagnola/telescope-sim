@@ -404,8 +404,10 @@ function updateFps(now) {
   const rate = fps.frames * 1000 / (now - fps.since);
   fps.frames = 0;
   fps.since = now;
-  fps.el.textContent = `${rate.toFixed(0)} fps · ${gpu.name} (${BENCH_N}² FFT ${gpu.fftMs.toFixed(1)} ms)`
-    + (gpu.software ? ' — WebGL is running in software: enable hardware acceleration in the browser (see chrome://gpu)' : '');
+  const accel = gpu.software
+    ? '✗ NO GPU: WebGL is running in software; enable hardware acceleration in the browser (see chrome://gpu)'
+    : '✓ GPU accelerated';
+  fps.el.textContent = `${accel} · ${rate.toFixed(0)} fps · ${gpu.name} (${BENCH_N}² FFT ${gpu.fftMs.toFixed(1)} ms)`;
   fps.el.classList.toggle('warn', gpu.software);
 }
 

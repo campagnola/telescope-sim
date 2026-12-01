@@ -376,7 +376,8 @@ void main() {
   // unit slope at the adaptation level.
   vec3 up = d / (1.0 + d / (1.0 - u_level));
   vec3 down = u_level * (pow(max(1.0 + d / u_span, 0.0), vec3(u_span / u_level)) - 1.0);
-  vec3 lin = u_level + mix(down, up, step(0.0, d));
+  // A boolean select: blending would add the other branch's value, huge (or Inf) far from its range.
+  vec3 lin = u_level + mix(down, up, greaterThanEqual(d, vec3(0.0)));
   lin *= inside;
   o = vec4(toSRGB(lin.r), toSRGB(lin.g), toSRGB(lin.b), 1.0);
 }`;

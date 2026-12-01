@@ -1,6 +1,6 @@
 // Headless-Chrome test harness: serves the project dir, loads a page, collects console
 // output, optionally evaluates JS and saves a screenshot.
-// usage: node agent_helpers/browse.mjs <page> [--eval "<js expr>"] [--shot out.png] [--wait ms] [--size WxH] [--gpu]
+// usage: node agent_helpers/browse.mjs <page> [--eval "<js expr>"] [--shot out.png] [--wait ms] [--size WxH] [--gpu [--angle backend]]
 // --gpu: hardware WebGL instead of SwiftShader (the default EGL vendor; for NVIDIA set
 // __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json).
 import http from 'node:http';
@@ -31,7 +31,7 @@ await new Promise(r => server.listen(0, r));
 const port = server.address().port;
 
 const userDir = fs.mkdtempSync('/tmp/claude-1000/-home-luke-docs-telescope-sim/chrome-');
-const glFlags = args.includes('--gpu') ? ['--use-angle=gl-egl', '--enable-gpu'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+const glFlags = args.includes('--gpu') ? [`--use-angle=${opt('--angle', 'gl-egl')}`, '--enable-gpu'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const chrome = spawn('google-chrome', ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${userDir}`,
   ...glFlags, '--ignore-gpu-blocklist', `--window-size=${W},${H}`, 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -63,7 +63,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceSc
 await send('Page.navigate', { url: `http://localhost:${port}/${page}` });
 await new Promise(r => setTimeout(r, wait));
 for (const e of evalExprs) {
-  const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true });
+  const r = await send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true, userGesture: true });
   console.log('[eval]', JSON.stringify(r.result?.result?.value ?? r.result?.exceptionDetails?.exception?.description ?? r.result));
 }
 if (shot) {
