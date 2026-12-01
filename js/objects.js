@@ -131,9 +131,9 @@ export function clusterStars(cluster, seed) {
  * over (fainter members and unlisted ones) spread over the King profile, as an extended source
  * { source: { id, king: [rc, rt], sum, scale, area, pooled }, mag, color } (sum: profile integral
  * over arcsec^2, so scale is 1 arcsec per unit; area and pooled as for image sources, gl/source.js);
- * glow is null otherwise.
+ * glow is null otherwise. A cluster's field stars fill `region` (sky.js randomField).
  */
-export function objectStars(obj, magLimit) {
+export function objectStars(obj, magLimit, region) {
   if (obj.moons) return { stars: obj.moons.map(([x, y, mag, bv]) => ({ x, y, mag, color: starColor(bv) })), glow: null };
   if (!obj.cluster) return { stars: [], glow: null };
   const c = obj.cluster;
@@ -142,7 +142,7 @@ export function objectStars(obj, magLimit) {
   const shownFlux = shown.reduce((f, s) => f + 10 ** (-0.4 * s.mag), 0);
   const glowFlux = 10 ** (-0.4 * c.mag) - shownFlux;
   if (!(glowFlux > 0)) throw new Error(`cluster members outshine the cluster's total magnitude ${c.mag}`);
-  const field = randomField(c.fieldDensity, 1, magLimit);
+  const field = randomField(c.fieldDensity, 1, magLimit, region);
   const glow = {
     source: { id: `king ${c.rc} ${c.rt}`, king: [c.rc, c.rt], sum: kingTotal(c.rc, c.rt), scale: 1, area: (2 * c.rt) ** 2,
       pooled: kingPooled(c.rc, c.rt) },

@@ -7,20 +7,22 @@ import { fftSizes } from './gl/fft.js';
 import { Panel, clamp, knob } from './ui.js';
 import { loadState, saveState, clearState, opticsState, productEyepiece, eyepieceProduct, productKey, catalogModel, SCOPE_PRESETS, EYEPIECE_PRESETS, SQM_PRESETS } from './state.js';
 import { EYEPIECE_CATALOG } from './eyepiece_catalog.js';
-import { derived, fieldStopDiameter, defocusNm, comaTolerance, spectralWeights, REF_WAVELENGTH } from './optics.js';
+import { derived, fieldStopDiameter, apparentField, defocusNm, comaTolerance, spectralWeights, REF_WAVELENGTH } from './optics.js';
 import { friedParameter, friedAt, tiltRms, seeingFwhm, seeingHaloRadius, seeingSpillRadius } from './atmosphere.js';
-import { makeStars } from './sky.js';
+import { makeStars, FIELD_TARGET_DENSITY } from './sky.js';
 import { OBJECTS, objectStars } from './objects.js';
 import { mirrorPose, traceLaser, randomMisalignment, alignedCollimation, PRIMARY_PITCH } from './collimation.js';
 import { ClassicPupils } from './gl/pupil_classic.js';
 import { TracedPupils } from './gl/pupil_traced.js';
 import { CheshireRenderer } from './gl/cheshire.js';
 import { drawLaser } from './laser.js';
-import { ARCSEC, ARCMIN } from './units.js';
+import { ARCSEC, ARCMIN, DEG } from './units.js';
 import { starIlluminance, limitingMagnitude, nakedEyeLimit, surfaceMag, eyepieceBackground, adaptationLuminance, eyepieceFieldFactor, thresholdIncrement, visionRegime } from './vision.js';
 import { displayMapping } from './display.js';
 
-const FILL = 0.96; // fraction of the view occupied by the field stop at zoom 1
+// Apparent field whose field stop spans the view's larger dimension at zoom 1; the view is scaled
+// in proportion to apparent angle.
+const VIEW_FIELD = 110 * DEG;
 // Light level, as a fraction of a threshold star's peak, below which light is invisible (well
 // under one 8-bit display step); it bounds each star's PSF wings and seeing halo.
 const HALO_LEVEL = 0.01;
@@ -77,7 +79,7 @@ const RENDER_SIZES = fftSizes(256, 2048);
 function viewLayout() {
   const r = canvas.getBoundingClientRect();
   if (!(r.width > 0 && r.height > 0)) throw new Error(`Eyepiece canvas has no size (${r.width} x ${r.height})`);
-  const R = FILL * state.view.zoom * Math.min(r.width, r.height) / 2;
+  const R = state.view.zoom * apparentField(slot().eyepiece) / VIEW_FIELD * Math.max(r.width, r.height) / 2;
   const side = Math.max(Math.min(r.width, 2 * R), Math.min(r.height, 2 * R));
   return { side, fsR: R / side, cssWidth: r.width };
 }
@@ -187,12 +189,12 @@ function imageSource(image) {
  * limit against the sky luminance `sky` alone.
  */
 function sceneStars(o, d, sky) {
-  const fieldRadiusArcsec = d.tfov / 2 / ARCSEC;
+  const region = { center: [...state.view.pan], radius: d.tfov / 2 / ARCSEC };
   const magLimit = Math.min(17, limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, sky) + 1);
-  const key = JSON.stringify([state.target, state.target.type === 'grid' ? fieldRadiusArcsec.toFixed(0) : 0, magLimit.toFixed(1)]);
+  const key = JSON.stringify([state.target, region, magLimit.toFixed(1)]);
   if (starsCache.key !== key) {
     const obj = OBJECTS[state.target.type];
-    starsCache = { key, ...(obj ? objectStars(obj, magLimit) : { stars: makeStars(state.target, fieldRadiusArcsec, magLimit), glow: null }) };
+    starsCache = { key, ...(obj ? objectStars(obj, magLimit, region) : { stars: makeStars(state.target, region, magLimit), glow: null }) };
   }
   return starsCache;
 }
@@ -553,8 +555,8 @@ function buildPanel() {
   panel.slider({ label: 'Spacing', kind: 'stars', min: 0.1, max: 30, step: 0.1, fmt: fmtN(1, "'"), get: () => t.gridSpacing, set: v => { t.gridSpacing = v; }, visible: vis('grid'),
     toSlider: v => Math.log(v), fromSlider: u => Math.exp(u) });
   panel.slider({ label: 'Magnitude', kind: 'stars', min: -1, max: 15, step: 0.1, fmt: fmtN(1), get: () => t.gridMag, set: v => { t.gridMag = v; }, visible: vis('grid') });
-  panel.slider({ label: 'Star density', kind: 'stars', min: 0.2, max: 10, step: 0.1, fmt: fmtN(1, '×'), get: () => t.fieldDensity, set: v => { t.fieldDensity = v; }, visible: vis('field'),
-    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u), title: '1 = average sky, ~5-10 = Milky Way' });
+  panel.slider({ label: 'Star density', kind: 'stars', min: 0.1, max: 10, step: 0.1, fmt: fmtN(1, '×'), get: () => t.fieldDensity, set: v => { t.fieldDensity = v; }, visible: vis('field'),
+    toSlider: v => Math.log(v), fromSlider: u => Math.exp(u), title: `1 = ${FIELD_TARGET_DENSITY}× average sky` });
   panel.buttons([['New random field', () => { t.fieldSeed++; onChange('stars'); }]], { visible: vis('field') });
   panel.buttons([['Re-center', () => { state.view.pan = [0, 0]; onPan(); }]]);
 

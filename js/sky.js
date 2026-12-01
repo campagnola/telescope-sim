@@ -31,13 +31,16 @@ export function starColor(bv) {
 
 // Cumulative star counts per square degree brighter than V = m: log10 N = A + B (m - 6).
 const COUNT_A = -0.9, COUNT_B = 0.42;
-const FIELD_RADIUS_DEG = 1.6;
+const FIELD_CELL = 900; // arcsec: side of the sky cells random fields are drawn in
+/** Star density of the random-field target at setting 1, relative to average sky. */
+export const FIELD_TARGET_DENSITY = 10;
 
 /**
- * Stars for the current target. `fieldRadiusArcsec` bounds the generated grid, `magLimit` the
- * faintest generated random-field star.
+ * Stars for the current target. `region` ({ center: [x, y], radius }, arcsec) is the part of the
+ * sky in view: it bounds the random field; the grid fills its radius about the origin.
+ * `magLimit` is the faintest generated random-field star.
  */
-export function makeStars(target, fieldRadiusArcsec, magLimit) {
+export function makeStars(target, region, magLimit) {
   switch (target.type) {
     case 'star':
       return [{ x: 0, y: 0, mag: target.starMag, color: starColor(target.starBV) }];
@@ -51,29 +54,40 @@ export function makeStars(target, fieldRadiusArcsec, magLimit) {
       ];
     }
     case 'grid': {
-      const sp = target.gridSpacing * 60, n = Math.ceil(fieldRadiusArcsec / sp) + 1, out = [];
+      const sp = target.gridSpacing * 60, n = Math.ceil(region.radius / sp) + 1, out = [];
       const col = starColor(0.6);
       for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
-        if (Math.hypot(i, j) * sp <= fieldRadiusArcsec + sp) out.push({ x: i * sp, y: j * sp, mag: target.gridMag, color: col });
+        if (Math.hypot(i, j) * sp <= region.radius + sp) out.push({ x: i * sp, y: j * sp, mag: target.gridMag, color: col });
       }
       return out;
     }
-    case 'field': return randomField(target.fieldDensity, target.fieldSeed, magLimit);
+    case 'field': return randomField(FIELD_TARGET_DENSITY * target.fieldDensity, target.fieldSeed, magLimit, region);
     default: throw new Error(`unknown target type ${target.type}`);
   }
 }
 
-/** Random field stars brighter than magLimit; density 1 = average sky. */
-export function randomField(density, seed, magLimit) {
-  const rnd = mulberry32(seed * 7919);
-  const area = Math.PI * FIELD_RADIUS_DEG ** 2;
-  const count = Math.round(area * density * 10 ** (COUNT_A + COUNT_B * (magLimit - 6)));
+/**
+ * Random field stars brighter than magLimit, density 1 = average sky, in the sky cells that meet
+ * `region` ({ center: [x, y], radius }, arcsec). Each cell draws its stars from its own seed, so
+ * a star keeps its place whatever region is drawn.
+ */
+export function randomField(density, seed, magLimit, { center: [cx, cy], radius }) {
+  const perCell = (FIELD_CELL / 3600) ** 2 * density * 10 ** (COUNT_A + COUNT_B * (magLimit - 6));
   const out = [];
-  for (let i = 0; i < count; i++) {
-    const r = FIELD_RADIUS_DEG * 3600 * Math.sqrt(rnd()), th = 2 * Math.PI * rnd();
-    const mag = magLimit + Math.log10(1 - rnd()) / COUNT_B;
-    const bv = Math.min(2, Math.max(-0.3, 0.7 + 0.4 * gauss(rnd)));
-    out.push({ x: r * Math.cos(th), y: r * Math.sin(th), mag, color: starColor(Math.round(bv * 10) / 10) });
+  for (let i = Math.floor((cx - radius) / FIELD_CELL); i * FIELD_CELL <= cx + radius; i++) {
+    for (let j = Math.floor((cy - radius) / FIELD_CELL); j * FIELD_CELL <= cy + radius; j++) {
+      const x0 = i * FIELD_CELL, y0 = j * FIELD_CELL;
+      const nearX = Math.min(Math.max(cx, x0), x0 + FIELD_CELL), nearY = Math.min(Math.max(cy, y0), y0 + FIELD_CELL);
+      if (Math.hypot(nearX - cx, nearY - cy) > radius) continue;
+      const rnd = mulberry32(seed * 7919 ^ Math.imul(i, 0x9E3779B1) ^ Math.imul(j, 0x85EBCA77));
+      const count = Math.floor(perCell) + (rnd() < perCell % 1 ? 1 : 0);
+      for (let k = 0; k < count; k++) {
+        const x = x0 + FIELD_CELL * rnd(), y = y0 + FIELD_CELL * rnd();
+        const mag = magLimit + Math.log10(1 - rnd()) / COUNT_B;
+        const bv = Math.min(2, Math.max(-0.3, 0.7 + 0.4 * gauss(rnd)));
+        out.push({ x, y, mag, color: starColor(Math.round(bv * 10) / 10) });
+      }
+    }
   }
   return out;
 }

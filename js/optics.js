@@ -25,6 +25,9 @@ export const NOTICEABLE_RMS = 0.05; // waves RMS (tilt removed) of a wavefront c
  */
 export function fieldStopDiameter(eyepiece) { return eyepiece.fieldStop ?? eyepiece.f * eyepiece.afov * DEG; }
 
+/** Apparent angle (rad) spanned by the field stop. */
+export function apparentField(eyepiece) { return fieldStopDiameter(eyepiece) / eyepiece.f; }
+
 export function derived(scope, eyepiece, observer) {
   const N = scope.F / scope.D;
   const mag = scope.F / eyepiece.f;
