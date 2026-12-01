@@ -16,8 +16,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #topRight { position: absolute; top: 8px; right: 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
 #readouts { font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace;
   color: #9aa4ae; background: rgba(10, 12, 15, 0.7); padding: 6px 9px; border-radius: 4px; pointer-events: none; white-space: pre; }
-#fps { position: absolute; left: 10px; bottom: 8px; font: 11px ui-monospace, Menlo, Consolas, monospace; color: #6e7781; pointer-events: none; }
+#fps, #sourceLink { position: absolute; bottom: 8px; font: 11px ui-monospace, Menlo, Consolas, monospace; color: #6e7781; }
+#fps { left: 10px; pointer-events: none; }
 #fps.warn { color: #f0a35e; }
+#sourceLink { right: 10px; text-decoration: none; }
+#sourceLink:hover { color: var(--text); text-decoration: underline; }
 /* Shown while the displayed image is out of date; fades in quickly, out slowly. */
 #busy { position: absolute; top: 8px; left: 10px; display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-radius: 4px;
   background: rgba(10, 12, 15, 0.8); color: #e6edf3; font: 12px ui-monospace, Menlo, Consolas, monospace; pointer-events: none;
