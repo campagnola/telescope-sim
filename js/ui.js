@@ -13,6 +13,12 @@ export class Panel {
 
   refresh() { for (const r of this.refreshers) r(); }
 
+  /** Sets el[prop] to `content`, or, for a function, to its value on each refresh. */
+  bind(el, prop, content) {
+    if (typeof content === 'function') this.refreshers.push(() => { el[prop] = content(); });
+    else el[prop] = content;
+  }
+
   section(title, { open = true, cls = '' } = {}) {
     const det = document.createElement('details');
     det.className = 'section ' + cls;
@@ -23,6 +29,18 @@ export class Panel {
     this.root.appendChild(det);
     this.current = det;
     return det;
+  }
+
+  /** Further controls go at the top level, after the sections so far. */
+  endSection() { this.current = this.root; }
+
+  /** Heading text, or a function of the state re-evaluated on refresh. */
+  heading(text) {
+    const h = document.createElement('h2');
+    h.className = 'heading';
+    this.current.appendChild(h);
+    this.bind(h, 'textContent', text);
+    return h;
   }
 
   row(label, el, { visible, title } = {}) {
@@ -116,12 +134,13 @@ export class Panel {
     return cb;
   }
 
+  /** Each entry is [text, onClick, title]; text may be a function of the state re-evaluated on refresh. */
   buttons(list, { visible } = {}) {
     const wrap = document.createElement('div');
     wrap.className = 'buttons';
     for (const [text, fn, title] of list) {
       const b = document.createElement('button');
-      b.textContent = text;
+      this.bind(b, 'textContent', text);
       if (title) b.title = title;
       b.addEventListener('click', fn);
       wrap.appendChild(b);
@@ -135,8 +154,7 @@ export class Panel {
     const d = document.createElement('div');
     d.className = 'note';
     this.row(null, d, { visible });
-    if (typeof html === 'function') this.refreshers.push(() => { d.innerHTML = html(); });
-    else d.innerHTML = html;
+    this.bind(d, 'innerHTML', html);
     return d;
   }
 }

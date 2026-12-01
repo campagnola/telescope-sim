@@ -537,6 +537,13 @@ function nudgeFocus(notches) {
 
 function buildPanel() {
   const sc = () => slot().scope, ep = () => slot().eyepiece;
+  const other = () => (state.active === 'A' ? 'B' : 'A');
+
+  panel.heading(() => `Telescope ${state.active}`);
+  panel.buttons([[() => `Copy settings from ${other()}`, () => {
+    state.slots[state.active] = structuredClone(state.slots[other()]);
+    onChange('collimation');
+  }, 'Copy the telescope, mirror figure, eyepiece, focus and collimation settings of the other telescope']]);
 
   panel.section('Target');
   const t = state.target;
@@ -655,6 +662,8 @@ function buildPanel() {
     options: [['auto', 'Auto (display)'], ...RENDER_SIZES.map(String)], title: 'Pixels across the rendered view; Auto matches the display resolution' });
   panel.slider({ label: 'Brightness', kind: 'stars', min: 0.25, max: 4, step: 0.05, fmt: fmtN(2, '×'), get: () => state.view.brightness, set: v => { state.view.brightness = v; },
     toSlider: v => Math.log(v), fromSlider: u => Math.exp(u), title: 'Adjust until a threshold star is just visible on your display' });
+
+  panel.endSection();
   panel.buttons([['Reset all settings', () => { clearState(); location.reload(); }]]);
   panel.refresh();
 }

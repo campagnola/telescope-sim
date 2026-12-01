@@ -43,6 +43,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .switch input:checked + .track { background: #4a6488; }
 .switch input:checked + .track::after { transform: translateX(12px); background: #e6edf3; }
 .switch input:focus-visible + .track { outline: 1px solid #8aa4c8; outline-offset: 1px; }
+#panel > .heading { font-size: 15px; font-weight: 600; color: #e6edf3; margin: 4px 0 2px; }
+#panel > .row { margin: 6px 0; }
 details.section { border-bottom: 1px solid var(--line); padding: 4px 0 6px; }
 details.section > summary { cursor: pointer; font-weight: 600; color: #e6edf3; padding: 4px 0; user-select: none; }
 .row { display: grid; grid-template-columns: 118px 1fr; align-items: center; gap: 6px; margin: 3px 0; }
