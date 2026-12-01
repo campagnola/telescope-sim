@@ -28,8 +28,9 @@ theory, not as a measurement of any instrument.
 - **Sky and seeing**: light pollution / SQM sky brightness, extinction, Kolmogorov seeing that
   can be animated or time-averaged.
 - **Targets**: single and double stars, star grids, random star fields, the Moon, Mars, Jupiter,
-  Saturn, the Pleiades (every Gaia star to V 17), M51, M81/M82, M104, and synthetic M13 and M11
-  clusters. Planet images taken through separate filters are converted to true colour.
+  Saturn, the Pleiades (every Gaia star to V 17, and the reflection nebula), M51, M81/M82, M104,
+  and synthetic M13 and M11 clusters. Planet images taken through separate filters are converted
+  to true colour.
 - **Observer and display**: eye pupil and observer experience set the detection thresholds; the
   display is tone mapped so a feature is as visible on screen as it would be at the eyepiece.
 
@@ -57,6 +58,10 @@ Theory and data the simulator is built on:
 - Pleiades stars: Gaia DR3 (Gaia Collaboration, *A&A* 674, A1 (2023)) through MAST, converted to
   Johnson V and B−V with the relations of M. Riello et al., "Gaia Early Data Release 3:
   photometric content and validation", *A&A* 649, A3 (2021), table C.2.
+- Pleiades nebula: brightness and colour from H. M. Johnson, "Photoelectric photometry of diffuse
+  galactic nebulae and Comet Arend-Roland", *PASP* 72, 10 (1960), tables III-IV; photographic
+  plate response (IIIa-F characteristic curve) from I. N. Reid et al., "The Second Palomar Sky
+  Survey", *PASP* 103, 661 (1991), table 1.
 - Aberrations: standard third-order (Seidel) wavefront aberration theory of mirrors and
   Newtonian telescopes.
 
@@ -67,6 +72,12 @@ Images:
 - Jupiter: NASA, ESA, A. Simon (GSFC); Hubble Space Telescope, 2017.
 - Saturn: NASA, ESA, E. Karkoschka (University of Arizona); Hubble Space Telescope, 2004.
 - M51, M81/M82, M104: Sloan Digital Sky Survey DR16 (CC BY), retrieved through NASA SkyView.
+- Pleiades nebula: Digitized Sky Survey, POSS-II red plate, retrieved through NASA SkyView. The
+  Digitized Sky Surveys were produced at the Space Telescope Science Institute under U.S.
+  Government grant NAG W-2166; the Second Palomar Observatory Sky Survey was made by the
+  California Institute of Technology with funds from the National Science Foundation, the
+  National Geographic Society, the Sloan Foundation, the Samuel Oschin Foundation and the Eastman
+  Kodak Corporation.
 
 Eyepiece specifications come from the manufacturers' pages and published reviews; each product
 line in `js/eyepiece_catalog.js` lists its sources.

@@ -9,7 +9,7 @@ import { loadState, saveState, clearState, opticsState, productEyepiece, eyepiec
 import { EYEPIECE_CATALOG } from './eyepiece_catalog.js';
 import { derived, fieldStopDiameter, apparentField, defocusNm, comaTolerance, spectralWeights, REF_WAVELENGTH } from './optics.js';
 import { friedParameter, friedAt, tiltRms, seeingFwhm, seeingHaloRadius, seeingSpillRadius } from './atmosphere.js';
-import { makeStars, FIELD_TARGET_DENSITY } from './sky.js';
+import { makeStars, starColor, FIELD_TARGET_DENSITY } from './sky.js';
 import { OBJECTS, objectStars } from './objects.js';
 import { mirrorPose, traceLaser, randomMisalignment, alignedCollimation, PRIMARY_PITCH } from './collimation.js';
 import { ClassicPupils } from './gl/pupil_classic.js';
@@ -184,6 +184,13 @@ function asset(url, load, kind) {
   return assets.get(url);
 }
 
+/** Colour (linear sRGB, unit luminance) of an image's light: a monochrome image's B-V, or white. */
+function imageColor(spec, source) {
+  if (spec.bv === undefined) return [1, 1, 1];
+  if (!source.mono) throw new Error(`${spec.url}: bv is for monochrome images`);
+  return starColor(spec.bv);
+}
+
 /** Loaded source of an object's image, or null while it loads. */
 function imageSource(obj) { return asset(obj.image.url, () => loadSource(ctx.gl, obj.image, obj.albedo), 'stars'); }
 
@@ -237,7 +244,7 @@ function beginImage(a) {
   const E0 = starIlluminance(0, d, o.scope, o.eyepiece, o.observer, o.sky);
   // Extended light: the object's image, or the glow of a cluster's undrawn stars. `surface` is
   // the eyepiece luminance per unit source value (source pixels of `scale` arcsec).
-  const ext = image ? { source: image, mag: obj.mag, color: [1, 1, 1] } : glow;
+  const ext = image ? { source: image, mag: obj.mag, color: imageColor(obj.image, image) } : glow;
   const surface = ext && E0 * 10 ** (-0.4 * ext.mag) / (ext.source.sum * (ext.source.scale * ARCSEC * d.mag) ** 2);
   const Ba = adaptationLuminance(sky, Math.PI * (d.tfov / 2) ** 2, d.mag, ext && { surface, source: ext.source });
   const lim = limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, Ba);

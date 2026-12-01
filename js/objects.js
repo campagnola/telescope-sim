@@ -19,6 +19,7 @@ import { pooledMoments } from './vision.js';
 // Minnaert law; agent_helpers/limb_profile_check.mjs). Saturn's limb darkening (mu^0.51, 0.28,
 // 0.13 in R, G, B) matches the Minnaert law of the OPAL 2018 maps (mu^0.72, 0.44, 0.2) with
 // intensity ~ value^1.5. Mars is built from calibrated frames (agent_helpers/mars_prep.mjs).
+// A monochrome image's light has colour index `bv` (B-V), or is white without one.
 // Planet moons: plausible elongations (Jupiter equatorial radius 22", Saturn 10.4"). Mars's
 // moons are left out: next to the planet they are lost in its glare, which is not modelled.
 export const OBJECTS = {
@@ -48,12 +49,15 @@ export const OBJECTS = {
     moons: [[-180, 45, 8.4, 1.28], [70, -25, 9.7, 0.76], [-55, 15, 10.4, 0.71], [40, 16, 10.2, 0.73]], // Titan, Rhea, Dione, Tethys
     credit: 'Saturn: NASA, ESA, E. Karkoschka (U. Arizona); Hubble 2004, filters converted to true colour',
   },
-  // Every Gaia DR3 star to V 17 within 2° (agent_helpers/pleiades_prep.mjs). The reflection
-  // nebulosity is not included.
+  // Every Gaia DR3 star to V 17 within 2° (agent_helpers/pleiades_prep.mjs), and the reflection
+  // nebula from the DSS2 Red plate with the stars removed, its photographic response inverted
+  // and its brightness scaled to photoelectric photometry (agent_helpers/pleiades_nebula_prep.mjs);
+  // its colour is the mean nebular B-V of that photometry (Johnson 1960, PASP 72, 10).
   m45: {
-    name: 'M45 Pleiades (Gaia DR3 stars)',
+    name: 'M45 Pleiades', mag: 3.20,
+    image: { url: 'assets/pleiades_nebula.png', encoding: 'half', scale: 9, bv: -0.31 },
     catalog: 'assets/pleiades.json',
-    credit: 'Pleiades: ESA/Gaia/DPAC, Gaia DR3 via MAST',
+    credit: 'Pleiades: stars ESA/Gaia/DPAC, Gaia DR3 via MAST; nebula Digitized Sky Survey (POSS-II, Caltech/STScI)',
   },
   m51: {
     name: 'M51 Whirlpool Galaxy', mag: 8.0,
