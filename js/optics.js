@@ -260,15 +260,57 @@ function planck(lnm, T) {
   return 1 / (l ** 5 * (Math.exp(1.4388e-2 / (l * T)) - 1));
 }
 
+const SUN_T = 5800; // K: sunlight as a black body
+
+/** Johnson-Cousins U, B, V, Rc, Ic effective wavelengths (nm; Mallama et al. 2017, table 1). */
+export const ALBEDO_BANDS = [360, 436, 549, 641, 798];
+
+/** Hat-function weights of x on ascending nodes xs: linear between nodes, constant beyond the ends. */
+function hatWeights(xs, x) {
+  const w = xs.map(() => 0);
+  if (x <= xs[0]) w[0] = 1;
+  else if (x >= xs.at(-1)) w[xs.length - 1] = 1;
+  else {
+    const i = xs.findIndex((v, k) => x < xs[k + 1]);
+    const t = (x - xs[i]) / (xs[i + 1] - xs[i]);
+    w[i] = 1 - t;
+    w[i + 1] = t;
+  }
+  return w;
+}
+
+/**
+ * True colour of an image whose channels record reflectance at wavelengths channelNm (nm) with
+ * unknown gains. Each pixel's reflectance spectrum is the object's disc-integrated geometric albedo
+ * (`albedo` at ALBEDO_BANDS) times the pixel's channel values relative to the channel totals,
+ * interpolated across the channel wavelengths, so that the whole image reflects exactly the
+ * object's albedo spectrum; it is lit by sunlight and seen by the CIE 1931 observer. Returns M
+ * (rows: linear sRGB, columns: channels; arbitrary overall scale): rgb_j = sum_k M[j][k] c_k.
+ */
+export function reflectanceMatrix(channelNm, totals, albedo) {
+  if (albedo.length !== ALBEDO_BANDS.length) throw new Error(`albedo has ${albedo.length} bands, not ${ALBEDO_BANDS.length}`);
+  if (totals.length !== channelNm.length) throw new Error(`${totals.length} channel totals for ${channelNm.length} channels`);
+  const order = channelNm.map((_, k) => k).sort((a, b) => channelNm[a] - channelNm[b]);
+  const nodes = order.map(k => channelNm[k]);
+  const xyz = channelNm.map(() => [0, 0, 0]);
+  for (let l = 380; l <= 780; l += 5) {
+    const A = hatWeights(ALBEDO_BANDS, l).reduce((s, w, b) => s + w * albedo[b], 0);
+    const h = hatWeights(nodes, l), c = cmf(l), E = A * planck(l, SUN_T);
+    order.forEach((k, i) => { for (let j = 0; j < 3; j++) xyz[k][j] += E * h[i] * c[j] / totals[k]; });
+  }
+  const cols = xyz.map(xyzToLinearSRGB);
+  return [0, 1, 2].map(j => cols.map(col => col[j]));
+}
+
 // Spectral samples (nm). The sparse set suffices when diffraction detail is far below a display pixel.
 export const WAVELENGTHS = { sparse: [460, 520, 575, 630], full: [430, 465, 500, 535, 570, 605, 640, 675] };
 
 /**
- * Per-wavelength RGB weights for a sunlike (5800 K) source, clipped to non-negative sRGB and
+ * Per-wavelength RGB weights for a sunlike (SUN_T) source, clipped to non-negative sRGB and
  * normalized so each channel's weights sum to 1. Also returns each channel's mean wavelength.
  */
 export function spectralWeights(lambdas) {
-  const w = lambdas.map(l => xyzToLinearSRGB(cmf(l)).map(c => Math.max(0, c) * planck(l, 5800)));
+  const w = lambdas.map(l => xyzToLinearSRGB(cmf(l)).map(c => Math.max(0, c) * planck(l, SUN_T)));
   const sums = [0, 1, 2].map(c => w.reduce((s, v) => s + v[c], 0));
   const weights = w.map(v => v.map((c, i) => c / sums[i]));
   const channelLambda = [0, 1, 2].map(c => weights.reduce((s, v, k) => s + v[c] * lambdas[k], 0));

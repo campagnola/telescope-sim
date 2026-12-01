@@ -1,30 +1,59 @@
 // Catalogued targets. Solar-system bodies and galaxies are real images (north up, east left)
-// scaled to their total V magnitude; star clusters are synthesized from their published
-// structure (King profile) and luminosity function, with the light of stars too faint to draw
-// spread over the same profile. Angles in arcsec, magnitudes V.
-import { starColor, mulberry32, randomField } from './sky.js';
+// scaled to their total V magnitude; star clusters are catalogued stars, or synthesized from
+// their published structure (King profile) and luminosity function, with the light of stars too
+// faint to draw spread over the same profile. Angles in arcsec, magnitudes V.
+import { starColor, roundedStarColor, mulberry32, randomField } from './sky.js';
 import { pooledMoments } from './vision.js';
 
 // Galaxy images: SDSS DR16 r band via NASA SkyView, sky-subtracted half floats feathered at the
 // edges, in 16-bit PNGs (agent_helpers/fits_prep.mjs); V from their SDSS photometry, V = r + 0.25.
-// Planet moons: plausible elongations (Jupiter equatorial radius 22", Saturn 10.4").
+// Planet images are Hubble filter composites: `channels` gives the filter wavelength (nm) each of
+// R, G, B records, and the image is converted to true colour (gl/source.js) using the planet's
+// geometric albedo in U, B, V, Rc, Ic (Mallama, Krobusek & Pavlov 2017, Icarus 282, 19, table 7;
+// Saturn's is its globe's). Saturn's four filters were shown as blue (F439W), cyan (F502N), green
+// (F550W) and red (F658N); cyan is taken as half blue, half green, so those channels record the
+// weighted mean wavelengths (439 + 502 / 2) / 1.5 and (550 + 502 / 2) / 1.5.
+// The published Jupiter and Saturn pictures are not sRGB-encoded. Jupiter's values are linear in
+// intensity: the Red Spot's contrast in each channel matches the calibrated OPAL maps of the same
+// day (agent_helpers/opal_grs_contrast.mjs), and so does its limb darkening, about mu^1 (the maps'
+// Minnaert law; agent_helpers/limb_profile_check.mjs). Saturn's limb darkening (mu^0.51, 0.28,
+// 0.13 in R, G, B) matches the Minnaert law of the OPAL 2018 maps (mu^0.72, 0.44, 0.2) with
+// intensity ~ value^1.5. Mars is built from calibrated frames (agent_helpers/mars_prep.mjs).
+// Planet moons: plausible elongations (Jupiter equatorial radius 22", Saturn 10.4"). Mars's
+// moons are left out: next to the planet they are lost in its glare, which is not modelled.
 export const OBJECTS = {
   moon: {
     name: 'Moon (first quarter)', mag: -10.1,
     image: { url: 'assets/moon.jpg', scale: 0.913 },
     credit: 'Moon: NASA Scientific Visualization Studio, from LRO data',
   },
+  // Mars on 2003 Aug 27 at 10 UT: diameter 25.13", V -2.94, phase 5.0° (JPL Horizons).
+  mars: {
+    name: 'Mars (2003 opposition)', mag: -2.94, compact: true,
+    image: { url: 'assets/mars.jpg', scale: 0.04554, channels: [673, 502, 410] },
+    albedo: [0.060, 0.088, 0.170, 0.250, 0.285],
+    credit: 'Mars: NASA/ESA Hubble WFPC2 frames, 2003 Aug 27 (program 10065, J. Bell), converted to true colour',
+  },
   jupiter: {
     name: 'Jupiter', mag: -2.4, compact: true,
-    image: { url: 'assets/jupiter.jpg', scale: 0.0815 },
+    image: { url: 'assets/jupiter.jpg', scale: 0.0815, channels: [631, 502, 395], gamma: 1 },
+    albedo: [0.358, 0.443, 0.538, 0.513, 0.389],
     moons: [[-95, 1, 5.0, 1.17], [160, -2, 5.3, 0.87], [-290, 3, 4.6, 0.83], [470, -5, 5.6, 0.86]], // Io, Europa, Ganymede, Callisto: x, y, V, B-V
-    credit: 'Jupiter: NASA, ESA, A. Simon (GSFC); Hubble 2017',
+    credit: 'Jupiter: NASA, ESA, A. Simon (GSFC); Hubble 2017, filters converted to true colour',
   },
   saturn: {
     name: 'Saturn (rings open 26°)', mag: -0.4, compact: true,
-    image: { url: 'assets/saturn.jpg', scale: 0.0361 },
+    image: { url: 'assets/saturn.jpg', scale: 0.0361, channels: [658, (550 + 502 / 2) / 1.5, (439 + 502 / 2) / 1.5], gamma: 1.5 },
+    albedo: [0.203, 0.339, 0.499, 0.646, 0.543],
     moons: [[-180, 45, 8.4, 1.28], [70, -25, 9.7, 0.76], [-55, 15, 10.4, 0.71], [40, 16, 10.2, 0.73]], // Titan, Rhea, Dione, Tethys
-    credit: 'Saturn: NASA, ESA, E. Karkoschka (U. Arizona); Hubble 2004',
+    credit: 'Saturn: NASA, ESA, E. Karkoschka (U. Arizona); Hubble 2004, filters converted to true colour',
+  },
+  // Every Gaia DR3 star to V 17 within 2° (agent_helpers/pleiades_prep.mjs). The reflection
+  // nebulosity is not included.
+  m45: {
+    name: 'M45 Pleiades (Gaia DR3 stars)',
+    catalog: 'assets/pleiades.json',
+    credit: 'Pleiades: ESA/Gaia/DPAC, Gaia DR3 via MAST',
   },
   m51: {
     name: 'M51 Whirlpool Galaxy', mag: 8.0,
@@ -120,7 +149,7 @@ export function clusterStars(cluster, seed) {
       const V = part.slope ? V0 + Math.log10(1 + u * (10 ** (part.slope * (V1 - V0)) - 1)) / part.slope : V0 + u * (V1 - V0);
       const bv = part.bv[0] + (part.bv[1] - part.bv[0]) * (V - V0) / (V1 - V0);
       const th = 2 * Math.PI * rnd();
-      out.push({ x: r * Math.cos(th), y: r * Math.sin(th), mag: V, color: starColor(Math.round(bv * 10) / 10) });
+      out.push({ x: r * Math.cos(th), y: r * Math.sin(th), mag: V, color: roundedStarColor(bv) });
     }
   }
   return out;
@@ -131,10 +160,15 @@ export function clusterStars(cluster, seed) {
  * over (fainter members and unlisted ones) spread over the King profile, as an extended source
  * { source: { id, king: [rc, rt], sum, scale, area, pooled }, mag, color } (sum: profile integral
  * over arcsec^2, so scale is 1 arcsec per unit; area and pooled as for image sources, gl/source.js);
- * glow is null otherwise. A cluster's field stars fill `region` (sky.js randomField).
+ * glow is null otherwise. A cluster's field stars fill `region` (sky.js randomField). `catalog`
+ * is the loaded star catalogue of an object that has one (obj.catalog).
  */
-export function objectStars(obj, magLimit, region) {
+export function objectStars(obj, magLimit, region, catalog) {
   if (obj.moons) return { stars: obj.moons.map(([x, y, mag, bv]) => ({ x, y, mag, color: starColor(bv) })), glow: null };
+  if (obj.catalog) {
+    return { stars: catalog.stars.filter(([, , V]) => V < magLimit).map(([x, y, mag, bv]) => ({ x, y, mag, color: roundedStarColor(bv) })),
+      glow: null };
+  }
   if (!obj.cluster) return { stars: [], glow: null };
   const c = obj.cluster;
   const members = clusterStars(c, 1);

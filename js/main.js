@@ -59,7 +59,7 @@ let imageInfo = null;     // ... plus tone and stars of the image being composed
 let shown = null;         // ... of the displayed image
 let psfPairsPerFrame = 1, imageUnitsPerFrame = 1;
 let preparing = false;    // the optics model is preparing the next PSF atlas
-const sources = new Map(); // object image url -> loaded source (null while loading)
+const assets = new Map(); // object image or star catalogue url -> loaded asset (null while loading)
 const anim = { tilt: [0, 0], logr0: 0, last: performance.now() };
 const fps = { frames: 0, since: performance.now(), el: document.getElementById('fps') };
 const busy = { el: document.getElementById('busy'), label: document.querySelector('#busy .label'), bar: document.querySelector('#busy .bar > span') };
@@ -175,13 +175,25 @@ function beginPSF() {
 
 function seeingRad() { return state.sky.seeing * ARCSEC; }
 
-/** Loaded source of an object image, or null while it loads (a finished load re-renders). */
-function imageSource(image) {
-  if (!sources.has(image.url)) {
-    sources.set(image.url, null);
-    loadSource(ctx.gl, image).then(src => { sources.set(image.url, src); onChange('stars'); });
+/** Loaded asset at url, or null while load() loads it; a finished load re-renders from stage `kind`. */
+function asset(url, load, kind) {
+  if (!assets.has(url)) {
+    assets.set(url, null);
+    load().then(a => { assets.set(url, a); onChange(kind); });
   }
-  return sources.get(image.url);
+  return assets.get(url);
+}
+
+/** Loaded source of an object's image, or null while it loads. */
+function imageSource(obj) { return asset(obj.image.url, () => loadSource(ctx.gl, obj.image, obj.albedo), 'stars'); }
+
+/** Loaded star catalogue (objects.js obj.catalog), or null while it loads; its stars bound the PSF wings. */
+function starCatalog(url) {
+  return asset(url, async () => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    return res.json();
+  }, 'psf');
 }
 
 /**
@@ -191,10 +203,12 @@ function imageSource(image) {
 function sceneStars(o, d, sky) {
   const region = { center: [...state.view.pan], radius: d.tfov / 2 / ARCSEC };
   const magLimit = Math.min(17, limitingMagnitude(d, o.scope, o.eyepiece, o.observer, o.sky, sky) + 1);
+  const obj = OBJECTS[state.target.type];
+  const catalog = obj?.catalog && starCatalog(obj.catalog);
+  if (catalog === null) return { stars: [], glow: null }; // still loading: beginImage waits for it
   const key = JSON.stringify([state.target, region, magLimit.toFixed(1)]);
   if (starsCache.key !== key) {
-    const obj = OBJECTS[state.target.type];
-    starsCache = { key, ...(obj ? objectStars(obj, magLimit, region) : { stars: makeStars(state.target, region, magLimit), glow: null }) };
+    starsCache = { key, ...(obj ? objectStars(obj, magLimit, region, catalog) : { stars: makeStars(state.target, region, magLimit), glow: null }) };
   }
   return starsCache;
 }
@@ -215,8 +229,9 @@ function wingLevel(o, d, p, B, E) {
 function beginImage(a) {
   const { o, d, N, p } = a;
   const obj = OBJECTS[state.target.type];
-  const image = obj?.image ? imageSource(obj.image) : null;
+  const image = obj?.image ? imageSource(obj) : null;
   if (obj?.image && !image) return null;
+  if (obj?.catalog && !starCatalog(obj.catalog)) return null;
   const sky = eyepieceBackground(o.sky, d, o.scope, o.eyepiece, o.observer);
   const { stars, glow } = sceneStars(o, d, sky);
   const E0 = starIlluminance(0, d, o.scope, o.eyepiece, o.observer, o.sky);
@@ -365,7 +380,7 @@ function frame(now) {
   if (preparing) showBusy('Preparing optics', opticsModel().progress);
   else if (psfInfo) showBusy('Computing PSF', renderer.psfProgress());
   else if (imageInfo) showBusy('Computing image', renderer.imageProgress());
-  else if (dirty.psf || dirty.stars) showBusy([...sources.values()].includes(null) ? 'Loading image' : 'Computing', 0);
+  else if (dirty.psf || dirty.stars) showBusy([...assets.values()].includes(null) ? 'Loading' : 'Computing', 0);
   else showBusy(null);
   const animated = state.sky.seeingMode === 'animated';
   if (animated) stepSeeing(now);

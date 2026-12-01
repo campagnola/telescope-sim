@@ -29,6 +29,9 @@ export function starColor(bv) {
   return out;
 }
 
+/** starColor at B-V rounded to 0.1, for the many stars of a field or cluster (keeps the cache small). */
+export function roundedStarColor(bv) { return starColor(Math.round(bv * 10) / 10); }
+
 // Cumulative star counts per square degree brighter than V = m: log10 N = A + B (m - 6).
 const COUNT_A = -0.9, COUNT_B = 0.42;
 const FIELD_CELL = 900; // arcsec: side of the sky cells random fields are drawn in
@@ -87,7 +90,7 @@ export function randomField(density, seed, magLimit, { center: [cx, cy], radius 
         const x = x0 + FIELD_CELL * rnd(), y = y0 + FIELD_CELL * rnd();
         const mag = 6 + Math.log10(n / n6) / COUNT_B;
         const bv = Math.min(2, Math.max(-0.3, 0.7 + 0.4 * gauss(rnd)));
-        out.push({ x, y, mag, color: starColor(Math.round(bv * 10) / 10) });
+        out.push({ x, y, mag, color: roundedStarColor(bv) });
       }
     }
   }

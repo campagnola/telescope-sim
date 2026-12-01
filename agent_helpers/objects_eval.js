@@ -4,7 +4,7 @@
 // (device px) takes a 1:1 crop of the view centre instead of the whole canvas.
 (async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const opts = { f: 10, zoom: 1, types: ['moon', 'jupiter', 'saturn', 'm51', 'm81', 'm104', 'm13', 'm11'], crop: 0, ...(window.EVAL_OPTS ?? {}) };
+  const opts = { f: 10, zoom: 1, types: ['moon', 'mars', 'jupiter', 'saturn', 'm45', 'm51', 'm81', 'm104', 'm13', 'm11'], crop: 0, ...(window.EVAL_OPTS ?? {}) };
   const st = SIM.state, slot = st.slots[st.active];
   st.sky.seeingMode = 'average';
   slot.eyepiece.f = opts.f;

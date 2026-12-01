@@ -27,8 +27,9 @@ theory, not as a measurement of any instrument.
 - **Focus**: through-focus star test, with focuser travel limits.
 - **Sky and seeing**: light pollution / SQM sky brightness, extinction, Kolmogorov seeing that
   can be animated or time-averaged.
-- **Targets**: single and double stars, star grids, random star fields, the Moon, Jupiter,
-  Saturn, M51, M81/M82, M104, and synthetic M13 and M11 clusters.
+- **Targets**: single and double stars, star grids, random star fields, the Moon, Mars, Jupiter,
+  Saturn, the Pleiades (every Gaia star to V 17), M51, M81/M82, M104, and synthetic M13 and M11
+  clusters. Planet images taken through separate filters are converted to true colour.
 - **Observer and display**: eye pupil and observer experience set the detection thresholds; the
   display is tone mapped so a feature is as visible on screen as it would be at the eyepiece.
 
@@ -48,12 +49,21 @@ Theory and data the simulator is built on:
 - Seeing: Kolmogorov turbulence and the Fried parameter (D. L. Fried, *JOSA* 56, 1372 (1966)).
 - Star clusters: King (1962) surface density profile (I. King, *AJ* 67, 471); M13 structure and
   distance from W. E. Harris, catalog of parameters for Milky Way globular clusters (2010 edition).
+- Planet colour: geometric albedos in U, B, V, Rc, Ic from A. Mallama, B. Krobusek and H. Pavlov,
+  "Comprehensive wide-band magnitudes and albedos for the planets", *Icarus* 282, 19 (2017).
+  Image encodings checked against the calibrated maps and Minnaert limb-darkening coefficients of
+  the Hubble OPAL program (A. Simon et al., DOI 10.17909/T9G593). Mars geometry and magnitude from
+  JPL Horizons.
+- Pleiades stars: Gaia DR3 (Gaia Collaboration, *A&A* 674, A1 (2023)) through MAST, converted to
+  Johnson V and B−V with the relations of M. Riello et al., "Gaia Early Data Release 3:
+  photometric content and validation", *A&A* 649, A3 (2021), table C.2.
 - Aberrations: standard third-order (Seidel) wavefront aberration theory of mirrors and
   Newtonian telescopes.
 
 Images:
 
 - Moon: NASA Scientific Visualization Studio, from Lunar Reconnaissance Orbiter data.
+- Mars: Hubble WFPC2 frames of 27 August 2003 (program 10065, J. Bell), calibrated data from MAST.
 - Jupiter: NASA, ESA, A. Simon (GSFC); Hubble Space Telescope, 2017.
 - Saturn: NASA, ESA, E. Karkoschka (University of Arizona); Hubble Space Telescope, 2004.
 - M51, M81/M82, M104: Sloan Digital Sky Survey DR16 (CC BY), retrieved through NASA SkyView.
