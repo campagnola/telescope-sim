@@ -62,14 +62,14 @@ export const SQM_PRESETS = {
   'Suburban (Bortle 5)': 20.3, 'Bright suburban (Bortle 6)': 19.5, 'City (Bortle 8)': 18.0,
 };
 
-function scopeSlot(presetName, eyepieceName, eyepieceF) {
+function scopeSlot(presetName, eyepieceProductKey) {
   const slot = {
     scope: {
       preset: presetName, ...SCOPE_PRESETS[presetName], K: -1, vaneAngle: 0, reflectivity: 0.9,
       comaCorrector: false,
       errors: { astig: 0, astigAngle: 0, pinch: 0, pinchAngle: 0, zone: 0, zoneR: 0.7, edge: 0 },
     },
-    eyepiece: { preset: eyepieceName, f: eyepieceF, ...EYEPIECE_PRESETS[eyepieceName], fieldStop: null, transmission: 0.95 }, // fieldStop: mm, null = estimate
+    eyepiece: { ...productEyepiece(catalogModel(eyepieceProductKey)), transmission: 0.95 }, // fieldStop: mm, null = estimate
     defocus: 0, // focuser position (mm) from the collimated telescope's best focus; positive = outward
     collimation: alignedCollimation(),
   };
@@ -79,8 +79,8 @@ function scopeSlot(presetName, eyepieceName, eyepieceF) {
 export function defaultState() {
   return {
     slots: {
-      A: scopeSlot('150/600 sphere (f/4)', 'Plössl 50°', 10),
-      B: scopeSlot('150/600 parabola (f/4)', 'Plössl 50°', 10),
+      A: scopeSlot('150/600 parabola (f/4)', 'Celestron X-Cel LX|5'),
+      B: scopeSlot('150/600 sphere (f/4)', 'Celestron X-Cel LX|5'),
     },
     active: 'A',
     target: {
