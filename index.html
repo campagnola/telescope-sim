@@ -18,12 +18,19 @@
         <button data-tool="eyepiece">Eyepiece</button><button data-tool="cheshire">Cheshire / sight tube</button><button data-tool="laser">Laser</button>
       </div>
       <span class="hint" id="hint"></span>
+      <label class="switch" id="animateSwitch" title="On: the seeing dances and boils. Off: the time-averaged (long exposure) image">
+        <input type="checkbox"><span class="track"></span>Animate seeing
+      </label>
     </div>
     <div id="views">
       <canvas id="view"></canvas>
       <canvas id="tool" hidden></canvas>
       <canvas id="laser" hidden></canvas>
-      <div id="readouts"></div>
+      <div class="knobs" id="primaryKnobs" hidden><div class="title">Primary</div><div class="dials"></div></div>
+      <div id="topRight">
+        <div id="readouts"></div>
+        <div class="knobs" id="secondaryKnobs" hidden><div class="title">Secondary</div><div class="dials"></div></div>
+      </div>
       <div id="busy"><span class="spin"></span><span class="label">Computing</span><span class="bar"><span></span></span></div>
       <div id="fps"></div>
       <div id="error" hidden></div>

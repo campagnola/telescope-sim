@@ -85,7 +85,7 @@ export function defaultState() {
     active: 'A',
     target: {
       type: 'star', // star | double | grid | field
-      starMag: 2.0, starBV: 0.3,
+      starMag: 3.0, starBV: 0.3,
       doubleSep: 2.5, doublePA: 30, doubleMagA: 4.5, doubleMagB: 5.5, doubleBVA: 0.0, doubleBVB: 0.2,
       gridSpacing: 4, gridMag: 6,
       fieldDensity: 1, fieldSeed: 1,

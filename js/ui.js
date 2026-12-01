@@ -44,9 +44,9 @@ export class Panel {
    * Slider with an editable numeric readout. `min`, `max` and `step` are in value units; dragged
    * values snap to min + k * step. `toSlider`/`fromSlider` map between value and slider position
    * for non-linear scales. The readout shows fmt(value * scale); typed numbers (trailing units
-   * allowed) are divided by `scale` and clamped to the range.
+   * allowed) are divided by `scale` and, unless `clampTyped` is false, clamped to the range.
    */
-  slider({ label, get, set, min, max, step, fmt = v => v, scale = 1, kind = 'psf', toSlider, fromSlider, visible, title }) {
+  slider({ label, get, set, min, max, step, fmt = v => v, scale = 1, clampTyped = true, kind = 'psf', toSlider, fromSlider, visible, title }) {
     const linear = toSlider === undefined;
     if (linear !== (fromSlider === undefined)) throw new Error(`Slider '${label}': give both toSlider and fromSlider, or neither`);
     const wrap = document.createElement('div');
@@ -68,10 +68,12 @@ export class Panel {
     // 'change' fires on Enter and on blur after an edit.
     out.addEventListener('change', () => {
       const v = parseFloat(out.value);
-      if (Number.isFinite(v)) { set(clamp(v / scale, min, max)); this.onChange(kind); }
+      if (Number.isFinite(v)) { set(clampTyped ? clamp(v / scale, min, max) : v / scale); this.onChange(kind); }
       show();
     });
     out.addEventListener('blur', show);
+    // Enter also hands the keyboard back to the app's shortcuts.
+    out.addEventListener('keydown', e => { if (e.key === 'Enter') out.blur(); });
     this.row(label, wrap, { visible, title });
     this.refreshers.push(() => {
       input.value = linear ? get() : toSlider(get());
@@ -137,4 +139,22 @@ export class Panel {
     else d.innerHTML = html;
     return d;
   }
+}
+
+/**
+ * Rotary knob: a dial turned to angle() degrees over a `keys` caption. The wheel over it calls
+ * onWheel(event). Returns a function that re-syncs the dial and its tooltip, tip(), to the state.
+ */
+export function knob(parent, { keys, angle, tip, onWheel }) {
+  const el = document.createElement('div');
+  el.className = 'knob';
+  const dial = document.createElement('div');
+  dial.className = 'dial';
+  const caption = document.createElement('div');
+  caption.className = 'keys';
+  caption.textContent = keys;
+  el.append(dial, caption);
+  parent.appendChild(el);
+  el.addEventListener('wheel', e => { e.preventDefault(); onWheel(e); }, { passive: false });
+  return () => { dial.style.transform = `rotate(${angle()}deg)`; el.title = tip(); };
 }

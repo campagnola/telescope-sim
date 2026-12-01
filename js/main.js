@@ -4,7 +4,7 @@ import { planPSF, psfWavelengths, psfRadius } from './gl/psf.js';
 import { probeGPU, pairsPerFrame, perSubmission, fftMs, GpuFence, BENCH_N } from './gl/perf.js';
 import { loadSource } from './gl/source.js';
 import { fftSizes } from './gl/fft.js';
-import { Panel, clamp } from './ui.js';
+import { Panel, clamp, knob } from './ui.js';
 import { loadState, saveState, clearState, opticsState, productEyepiece, eyepieceProduct, productKey, catalogModel, SCOPE_PRESETS, EYEPIECE_PRESETS, SQM_PRESETS } from './state.js';
 import { EYEPIECE_CATALOG } from './eyepiece_catalog.js';
 import { derived, fieldStopDiameter, defocusNm, comaTolerance, spectralWeights, REF_WAVELENGTH } from './optics.js';
@@ -431,10 +431,11 @@ function setTool(tool) {
   document.getElementById('view').hidden = tool !== 'eyepiece';
   toolCanvas.hidden = tool !== 'cheshire';
   laserCanvas.hidden = tool !== 'laser';
+  for (const k of document.querySelectorAll('.knobs')) k.hidden = tool === 'eyepiece';
   for (const b of document.querySelectorAll('#toolSwitch button')) b.classList.toggle('on', b.dataset.tool === tool);
   document.getElementById('hint').textContent = tool === 'eyepiece'
     ? 'Drag: move telescope · Wheel or [ ]: focus · Q–I / A–K: collimation · Shift: coarse · 1/2: telescope A/B'
-    : 'Adjust the screws in the Collimation section (keys Q–I / A–K, Shift: coarse), then check the result with a defocused star in the eyepiece view';
+    : 'Wheel over a knob or its keys: turn a screw · Shift: coarse · Then check on a defocused star in the eyepiece view';
   toolDirty = true;
   needPresent = true;
   saveState(state);
@@ -491,22 +492,24 @@ function onChange(kind) {
   if (kind === 'present') needPresent = true;
   saveState(state);
   panel.refresh();
+  for (const r of knobs) r();
 }
 
 const panel = new Panel(document.getElementById('panel'), onChange);
+const knobs = []; // re-sync functions of the collimation knobs
 const fmtN = (dig, unit = '') => v => `${(+v).toFixed(dig)}${unit}`;
 
 const col = () => slot().collimation;
 const turns = v => `${v >= 0 ? '+' : ''}${v.toFixed(2)} turn`;
 /**
- * The mirror adjustments: their sliders, and key pairs (physical QWERTY positions; the first
- * key increases) that change them by `press` (x10 with Shift).
+ * The mirror adjustments: their sliders, the knob group of the screws, and key pairs (physical
+ * QWERTY positions; the first key increases) that change them by `press` (x10 with Shift).
  */
 const MIRROR_ADJUSTMENTS = [
-  ...['A (top)', 'B (lower left)', 'C (lower right)'].map((name, i) => ({ press: 1 / 48, slider: {
+  ...['A (top)', 'B (lower left)', 'C (lower right)'].map((name, i) => ({ knob: 'primary', press: 1 / 48, slider: {
     label: `Primary screw ${name}`, min: -2, max: 2, step: 1 / 144, fmt: turns,
     get: () => col().primary[i], set: v => { col().primary[i] = v; }, title: `${PRIMARY_PITCH} mm per turn` } })),
-  ...['A', 'B', 'C'].map((name, i) => ({ press: 1 / 48, slider: {
+  ...['A', 'B', 'C'].map((name, i) => ({ knob: 'secondary', press: 1 / 48, slider: {
     label: `Secondary tilt ${name}`, min: -1.5, max: 1.5, step: 1 / 144, fmt: turns,
     get: () => col().secondary[i], set: v => { col().secondary[i] = v; } } })),
   { press: 0.1, slider: { label: 'Secondary bolt', min: -6, max: 6, step: 0.05, fmt: fmtN(2, ' mm'),
@@ -521,9 +524,12 @@ function adjustMirror({ press, slider }, presses) {
   onChange('collimation');
 }
 
-/** Move the focus by `notches` focus steps of lambda/4 defocus each. */
+const FOCUS_RANGE = 3; // mm either side of best focus reached by the focus slider, wheel and keys
+
+/** Move the focus by `notches` focus steps of lambda/4 defocus each, stopping at ±FOCUS_RANGE (or at a typed focus already beyond it). */
 function nudgeFocus(notches) {
-  slot().defocus += notches * REF_WAVELENGTH / 4 / defocusNm(slot().scope, 1);
+  const d = slot().defocus;
+  slot().defocus = clamp(d + notches * REF_WAVELENGTH / 4 / defocusNm(slot().scope, 1), Math.min(-FOCUS_RANGE, d), Math.max(FOCUS_RANGE, d));
   onChange('psf');
 }
 
@@ -606,11 +612,10 @@ function buildPanel() {
     title: 'Pincushion (+) / barrel (-) at the field edge' });
 
   panel.section('Focus');
-  const range = 3; // mm either side of best focus
-  panel.slider({ label: 'Focuser', min: -range, max: range, step: 0.001, scale: 1000, fmt: fmtN(0, ' µm'),
+  panel.slider({ label: 'Focuser', min: -FOCUS_RANGE, max: FOCUS_RANGE, step: 0.001, scale: 1000, fmt: fmtN(0, ' µm'), clampTyped: false,
     title: "Focuser position from the collimated telescope's best focus (collimation screws move the mirror and with it the focus)",
     get: () => slot().defocus, set: v => { slot().defocus = v; },
-    toSlider: v => Math.cbrt(v / range), fromSlider: u => range * u ** 3 });
+    toSlider: v => Math.cbrt(v / FOCUS_RANGE), fromSlider: u => FOCUS_RANGE * u ** 3 });
   panel.buttons([['Best focus', () => { slot().defocus = opticsView().focusTargets().best; onChange('psf'); }],
     ['Paraxial focus', () => { slot().defocus = opticsView().focusTargets().paraxial; onChange('psf'); }]]);
 
@@ -635,8 +640,6 @@ function buildPanel() {
     title: 'Zenith sky brightness, mag/arcsec²' });
   panel.slider({ label: 'Seeing', kind: 'stars', min: 0.3, max: 6, step: 0.05, fmt: fmtN(2, '"'), get: () => sky.seeing, set: v => { sky.seeing = v; },
     title: 'FWHM of the long-exposure seeing disc at 500 nm' });
-  panel.select({ label: 'Seeing mode', kind: 'stars', get: () => sky.seeingMode, set: v => { sky.seeingMode = v; },
-    options: [['animated', 'Animated (dancing / boiling)'], ['average', 'Time-averaged']] });
   panel.slider({ label: 'Variability', kind: 'stars', min: 0, max: 0.8, step: 0.01, fmt: fmtN(2), get: () => sky.variability, set: v => { sky.variability = v; },
     visible: () => sky.seeingMode === 'animated', title: 'How much the seeing fluctuates from moment to moment' });
   panel.slider({ label: 'Extinction', kind: 'stars', min: 0, max: 1.5, step: 0.05, fmt: fmtN(2, ' mag'), get: () => sky.transparency, set: v => { sky.transparency = v; } });
@@ -664,17 +667,33 @@ function setActive(s) {
 /** Re-render after a pan; a compact target's PSF follows it across the field. */
 function onPan() { onChange(compactTarget() ? 'psf' : 'stars'); }
 
+const count = e => (e.shiftKey ? 10 : 1); // Shift: coarse
+/** Steps of a wheel event, + for wheel up. Browsers may send Shift+wheel as a horizontal scroll. */
+const wheelSteps = e => -Math.sign(e.deltaY || e.deltaX) * count(e);
+
+function buildKnobs() {
+  for (const a of MIRROR_ADJUSTMENTS.filter(a => a.knob)) {
+    const { slider, keys } = a;
+    knobs.push(knob(document.querySelector(`#${a.knob}Knobs .dials`), {
+      keys: `${keys[0]} / ${keys[1]}`, angle: () => 360 * slider.get(), tip: () => `${slider.label}: ${slider.fmt(slider.get())}`,
+      onWheel: e => adjustMirror(a, wheelSteps(e)) }));
+  }
+}
+
 function setupInteraction() {
   for (const b of document.querySelectorAll('#slotSwitch button')) b.addEventListener('click', () => setActive(b.dataset.slot));
   for (const b of document.querySelectorAll('#toolSwitch button')) b.addEventListener('click', () => setTool(b.dataset.tool));
-  const count = e => (e.shiftKey ? 10 : 1); // Shift: coarse
+  const animate = document.querySelector('#animateSwitch input');
+  animate.checked = state.sky.seeingMode === 'animated';
+  animate.addEventListener('change', () => { state.sky.seeingMode = animate.checked ? 'animated' : 'average'; onChange('stars'); });
   // Keys by physical position (e.code), so Shift does not change them.
   const keyActions = new Map([['Digit1', () => setActive('A')], ['Digit2', () => setActive('B')],
     ['KeyM', () => { const keys = Object.keys(OPTICS); state.view.optics = keys[(keys.indexOf(state.view.optics) + 1) % keys.length]; onChange('psf'); }],
     ['BracketLeft', k => nudgeFocus(-k)], ['BracketRight', k => nudgeFocus(k)],
     ...MIRROR_ADJUSTMENTS.flatMap(a => [[`Key${a.keys[0]}`, k => adjustMirror(a, k)], [`Key${a.keys[1]}`, k => adjustMirror(a, -k)]])]);
   window.addEventListener('keydown', e => {
-    const typing = e.target.tagName === 'SELECT' || (e.target.tagName === 'INPUT' && !['range', 'checkbox'].includes(e.target.type));
+    // Only an open menu or a text box keeps the keys; a merely focused control does not.
+    const typing = e.target.closest('select:open') || (e.target.tagName === 'INPUT' && e.target.type === 'text');
     const action = keyActions.get(e.code);
     if (typing || !action || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
@@ -696,11 +715,12 @@ function setupInteraction() {
   });
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
-    nudgeFocus(-Math.sign(e.deltaY) * count(e));
+    nudgeFocus(wheelSteps(e));
   }, { passive: false });
 }
 
 buildPanel();
+buildKnobs();
 setupInteraction();
 setActive(state.active);
 setTool(state.view.tool);
